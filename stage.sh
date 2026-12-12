@@ -21,4 +21,5 @@ cp "$work/patched.dll" "$dest/DRP_Data/Managed/Assembly-CSharp.dll"
 python3 "$src/bindings.py" "$dest"
 # A steam_appid.txt beside the player makes Steam track the store entry
 # instead of the VR shortcut. Pass the store ID only to the game process.
-printf '%s\n' 'Steam shortcut launch options' 'SteamAppId=209060 WINEDLLOVERRIDES=winepulse.drv=d %command% -force-d3d11 -force-gfx-mt -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -adapter 0 -logFile drp-unity.log'
+echo 'Steam shortcut launch options'
+cat "$src/LaunchOptions.txt"

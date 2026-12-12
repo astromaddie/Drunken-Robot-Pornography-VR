@@ -4,7 +4,7 @@ I'm using the Windows Steam depot 209061 for app 209060, manifest 21650325732264
 
 ## Build
 
-Use the Steam console command `download_depot 209060 209061`. Point DEPOT at the downloaded folder containing DRP.exe. The build uses Clang, LLD, curl, Python 3, sha256sum and Mono with Mono.Cecil 0.11. Set CECIL to the absolute path of Mono.Cecil.dll. The output directory has to be new.
+Use the Steam console command `download_depot 209060 209061`. Point DEPOT at the downloaded folder containing DRP.exe. The build uses Clang, LLVM, LLD, curl, Python 3, sha256sum and Mono with Mono.Cecil 0.11. Set CECIL to the absolute path of Mono.Cecil.dll. The output directory has to be new.
 
 ```sh
 ./stage.sh "$DEPOT" "$HOME/Games/DRPVR"

@@ -65,12 +65,12 @@ class Patch
             game.ImportReference(vr.Methods.Single(m=>m.Name=="ShowShot"))));
     }
 
-    static void Main(string[] args)
+    internal static void Main(string[] args)
     {
         var resolver = new DefaultAssemblyResolver();
         resolver.AddSearchDirectory(System.IO.Path.GetDirectoryName(args[0]));
         var game = ModuleDefinition.ReadModule(args[0], new ReaderParameters { AssemblyResolver = resolver });
-        var vr = ModuleDefinition.ReadModule(args[1]).GetType("FrameVR");
+        var vr = ModuleDefinition.ReadModule(args[1], new ReaderParameters { InMemory = true }).GetType("FrameVR");
         var boot = game.GetType("GameManager").Methods.Single(m => m.Name == "Awake").Body;
         var il = boot.GetILProcessor();
         il.InsertBefore(boot.Instructions.First(), il.Create(OpCodes.Call,

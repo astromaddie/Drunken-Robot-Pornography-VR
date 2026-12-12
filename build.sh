@@ -16,7 +16,12 @@ imports() {
     shift
     printf 'LIBRARY %s.dll\nEXPORTS\n' "$name" > "$name.def"
     printf '%s\n' "$@" >> "$name.def"
-    lld-link /lib /machine:x86 /def:"$name.def" /out:"$name.lib"
+    # Older lld-link releases don't support /def in library mode.
+    if command -v llvm-dlltool >/dev/null 2>&1; then
+        llvm-dlltool -m i386 -d "$name.def" -l "$name.lib"
+    else
+        lld-link /lib /machine:x86 /def:"$name.def" /out:"$name.lib"
+    fi
 }
 imports openvr_api VR_InitInternal VR_GetGenericInterface VR_ShutdownInternal
 imports msvcrt _fullpath clock memset memcpy sqrt fopen fclose fprintf fwrite remove strcmp _fltused
