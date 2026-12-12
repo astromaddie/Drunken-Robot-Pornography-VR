@@ -1,0 +1,353 @@
+using System;
+using UnityEngine;
+using System.Runtime.InteropServices;
+using System.Collections;
+
+public sealed class FrameVR : MonoBehaviour
+{
+    const string Lib = "DRPBridge";
+    const CallingConvention C = CallingConvention.Cdecl;
+    const int Size = 1728, Overlay = 31;
+    const float Width = 2.8f, Height = Width * 9/16, Depth = 1.55f;
+    [StructLayout(LayoutKind.Sequential)]
+    struct Pose { public Quaternion rotation; public Vector3 position; }
+    [DllImport(Lib, CallingConvention=C)] static extern void StartVR();
+    [DllImport(Lib, CallingConvention=C)] static extern int Ready();
+    [DllImport(Lib, CallingConvention=C)] static extern void ReadEye(int index, int i, out Pose pose, out Matrix4x4 projection, float near, float far);
+    [DllImport(Lib, CallingConvention=C)] static extern int SetEye(int i, IntPtr texture, float scale);
+    [DllImport(Lib, CallingConvention=C)] static extern void UnityRenderEvent(int id);
+    [DllImport(Lib, CallingConvention=C)] static extern void Recenter();
+    [DllImport(Lib, CallingConvention=C)] static extern int FrameRead(out float x,out float y,out float dx,out float dy,int menu);
+    [DllImport(Lib, CallingConvention=C)] static extern int FrameAim(out Vector3 p,out Vector3 d);
+
+    static FrameVR instance;
+    static int mask, prior, frame = -1;
+    static float x,y,dx,dy;
+    static Vector2 uv = new Vector2(.5f,.5f);
+    static Vector3 hand, direction;
+    static bool laser, playing, turnReady = true;
+    static float heading;
+    static JetPlayerMovement body;
+    static Quaternion aim;
+    static Vector3 rest, restDir;
+    static bool stick, pending;
+    static readonly Pose[] eyes = new Pose[2];
+    static readonly Matrix4x4[] projections = new Matrix4x4[2];
+    RenderTexture[] targets = new RenderTexture[2];
+    IntPtr[] bound = new IntPtr[2];
+    RenderTexture ui;
+    Material translucent, opaque;
+    Camera view;
+    GameObject panel, dot;
+    LineRenderer beam;
+    GameObject hover, down;
+    const int Click = 1|32;
+
+    public static void Boot()
+    {
+        if (instance) return;
+        StartVR();
+        if (Ready()==0) return;
+        var root = new GameObject("DRP VR");
+        DontDestroyOnLoad(root);
+        instance = root.AddComponent<FrameVR>();
+    }
+
+    static RenderTexture Target(int w,int h)
+    {
+        var rt = new RenderTexture(w,h,24,RenderTextureFormat.ARGB32);
+        rt.Create();
+        return rt;
+    }
+
+    GameObject Quad(string label, Material mat, Vector3 size)
+    {
+        var obj = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        obj.name = label;
+        DontDestroyOnLoad(obj);
+        obj.layer = Overlay;
+        obj.collider.enabled = false;
+        obj.renderer.sharedMaterial = mat;
+        obj.transform.localScale = size;
+        return obj;
+    }
+
+    IEnumerator Start()
+    {
+        QualitySettings.SetQualityLevel(0);
+        QualitySettings.masterTextureLimit = 0;
+        QualitySettings.pixelLightCount = 0;
+        QualitySettings.shadowDistance = 0;
+        QualitySettings.antiAliasing = 0;
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        for(int i=0;i<2;i++)
+        {
+            targets[i]=Target(Size,Size);
+
+        }
+        ui=Target(1280,720);
+        var surface=translucent=new Material(Shader.Find("Unlit/Transparent"));
+        var fill=Shader.Find("Unlit/Texture");
+        opaque=fill ? new Material(fill) : surface;
+        opaque.mainTexture=ui;
+        surface.mainTexture=ui;
+        panel=Quad("Menu",surface,new Vector3(Width,Height,1));
+        panel.transform.position=Vector3.forward*Depth;
+        var ink=new Material(Shader.Find("Sprites/Default"));
+        ink.color=new Color(.05f,.95f,1);
+        ink.renderQueue=3999;
+        dot=Quad("Pointer",ink,Vector3.one*.022f);
+        beam=dot.AddComponent<LineRenderer>();
+        beam.sharedMaterial=ink;
+        beam.SetVertexCount(2);
+        beam.SetWidth(.002f,.003f);
+        beam.useWorldSpace=true;
+        view=gameObject.AddComponent<Camera>();
+        view.enabled=false;
+        Debug.Log("DRPVR ready "+surface.shader+" "+ink.shader);
+        var wait=new WaitForEndOfFrame();
+        while(true)
+        {
+            yield return wait;
+            Render();
+        }
+    }
+
+    static void Poll()
+    {
+        if(!instance || frame==Time.frameCount) return;
+        frame=Time.frameCount;
+        for(int i=0;i<2;i++)
+        {
+            Pose p;
+            Matrix4x4 projection;
+            ReadEye(frame,i,out p,out projection,.035f,3000);
+            p.position.z=-p.position.z;
+            p.rotation.x=-p.rotation.x;
+            p.rotation.y=-p.rotation.y;
+            eyes[i]=p;
+            projections[i]=projection.transpose;
+        }
+        var player=JetPlayerMovement.Singleton;
+        playing=player && PlayerCamera.Singleton && PlayerCamera.Singleton.inputEnabled && Time.timeScale>0;
+        if(player && player!=body) { body=player; heading=body.curRot; }
+        prior=mask;
+        mask=FrameRead(out x,out y,out dx,out dy,playing?0:1);
+        if((mask & ~prior & 64)!=0) Recenter();
+        int status=FrameAim(out hand,out direction);
+        laser=status==1;
+        if(playing)
+        {
+            if(Mathf.Abs(dx)<.3f) turnReady=true;
+            if(turnReady && Mathf.Abs(dx)>.7f) { heading+=Mathf.Sign(dx)*30; turnReady=false; }
+            aim=Quaternion.Euler(0,heading,0)*(laser ? Quaternion.LookRotation(direction) : eyes[0].rotation);
+            return;
+        }
+        if(status==2) stick=pending=true;
+        if(laser && pending) { rest=hand; restDir=direction; pending=false; }
+        if(laser && stick)
+        {
+            if(Vector3.Dot(restDir,direction)>.9945f && (rest-hand).sqrMagnitude<.0064f) laser=false;
+            else stick=false;
+        }
+        if(laser && direction.z>.01f && hand.z<Depth-.03f)
+        {
+            Vector3 hit=hand+direction*((Depth-hand.z)/direction.z);
+            Vector2 pos=new Vector2(.5f+hit.x/Width,.5f+hit.y/Height);
+            if(pos.x>=0 && pos.x<=1 && pos.y>=0 && pos.y<=1) { uv=pos; return; }
+        }
+        if(status==1 && !stick) mask&=~32;
+        laser=false;
+        uv+=new Vector2(dx,dy*16/9)*Mathf.Min(.05f,Time.unscaledDeltaTime)*.6f;
+        uv.x=Mathf.Clamp01(uv.x);
+        uv.y=Mathf.Clamp01(uv.y);
+    }
+
+    // The game uses the player camera forward vector for aiming. The VR
+    // cameras below use the headset independently of this transform.
+    public static void AimPlayer()
+    {
+        Poll();
+        if(!playing || !body) return;
+        body.curRot=aim.eulerAngles.y;
+        body.transform.rotation=Quaternion.Euler(0,body.curRot,0);
+        var camera=JetPlayerCamera.Singleton;
+        if(camera)
+        {
+            camera.curRot=new Vector3(Mathf.DeltaAngle(0,aim.eulerAngles.x),0,0);
+            camera.transform.rotation=aim;
+        }
+    }
+
+    public static void Controls(GameInput input)
+    {
+        Poll();
+        if(!instance) return;
+        Vector3 move=Quaternion.Euler(0,heading+eyes[0].rotation.eulerAngles.y-aim.eulerAngles.y,0)*new Vector3(x,0,y);
+        input.horizontalAxis=playing?move.x:x;
+        input.verticalAxis=playing?move.z:y;
+        input.firePressed=(mask&32)!=0;
+        input.jumpPressed=(mask&17)!=0;
+    }
+
+    public static Vector3 get_mousePosition()
+    {
+        Poll();
+        return instance ? new Vector3(uv.x*Screen.width,uv.y*Screen.height,0) : Input.mousePosition;
+    }
+    public static bool ActionDown(string action)
+    {
+        Poll();
+        return cInput.GetKeyDown(action) ||
+            (action=="Deploy Powerup" && (mask & ~prior & 4)!=0) ||
+            (action=="Gargle" && (mask & ~prior & 8)!=0);
+    }
+
+    public static bool GetKeyDown(KeyCode key)
+    {
+        Poll();
+        return Input.GetKeyDown(key) || (key==KeyCode.Escape && (mask & ~prior & (2|128|256))!=0);
+    }
+    public static bool GetMouseButtonDown(int i) { Poll(); return Input.GetMouseButtonDown(i) || (i==0 && (mask&Click)!=0 && (prior&Click)==0); }
+    public static bool GetMouseButtonUp(int i) { Poll(); return Input.GetMouseButtonUp(i) || (i==0 && (mask&Click)==0 && (prior&Click)!=0); }
+    public static bool GetMouseButton(int i) { Poll(); return Input.GetMouseButton(i) || (i==0 && (mask&Click)!=0); }
+
+    void Update() { Poll(); }
+
+    void Pointer(Camera[] cameras)
+    {
+        GameObject hit=null;
+        float depth=float.MinValue;
+        foreach(Camera c in cameras)
+        {
+            if(!c || c.targetTexture || c.depth<depth || !c.orthographic) continue;
+            RaycastHit h;
+            Ray ray=c.ViewportPointToRay(new Vector3(uv.x,uv.y,0));
+            if(Physics.Raycast(ray,out h,c.farClipPlane-c.nearClipPlane,c.cullingMask))
+            {
+                hit=h.collider.gameObject;
+                var button=hit.GetComponentInParent<TitleScreenButton>();
+                if(button) hit=button.gameObject;
+                depth=c.depth;
+            }
+        }
+        if(hit!=hover)
+        {
+            if(hover) hover.SendMessage("OnMouseExit",SendMessageOptions.DontRequireReceiver);
+            hover=hit;
+            if(hit) hit.SendMessage("OnMouseEnter",SendMessageOptions.DontRequireReceiver);
+        }
+        if(GetMouseButtonDown(0))
+        {
+            down=hit;
+            Debug.Log("DRPVR click "+uv+" "+hit);
+            if(hit) hit.SendMessage("OnMouseDown",SendMessageOptions.DontRequireReceiver);
+        }
+        if(GetMouseButtonUp(0) && down)
+        {
+            down.SendMessage("OnMouseUp",SendMessageOptions.DontRequireReceiver);
+            if(down && down==hit) down.SendMessage("OnMouseUpAsButton",SendMessageOptions.DontRequireReceiver);
+            down=null;
+        }
+    }
+
+    Camera[] sources;
+    Camera firstUI;
+    CameraClearFlags savedFlags;
+    Color savedColor;
+    void LateUpdate()
+    {
+        Poll();
+        sources=Camera.allCameras;
+        if(!playing) Pointer(sources);
+        firstUI=null;
+        foreach(Camera c in sources)
+        {
+            if(c.targetTexture) continue;
+            if(!c.orthographic) { c.enabled=false; continue; }
+            if(!firstUI || c.depth<firstUI.depth) firstUI=c;
+            c.targetTexture=ui;
+        }
+        if(firstUI)
+        {
+            savedFlags=firstUI.clearFlags;
+            savedColor=firstUI.backgroundColor;
+            firstUI.clearFlags=CameraClearFlags.Color;
+            firstUI.backgroundColor=Color.clear;
+        }
+    }
+
+    void Render()
+    {
+        Poll();
+        Camera[] cameras=sources ?? Camera.allCameras;
+        Camera world=null;
+        if(firstUI)
+        {
+            firstUI.clearFlags=savedFlags;
+            firstUI.backgroundColor=savedColor;
+        }
+        foreach(Camera c in cameras)
+        {
+            if(!c) continue;
+            if(c.targetTexture==ui) c.targetTexture=null;
+            if(c.targetTexture) continue;
+            if(frame%300==0) Debug.Log("DRPVR "+frame+" "+Application.loadedLevelName+" "+playing+" "+c.name+" "+c.orthographic+" "+c.depth+" "+c.cullingMask+" "+c.transform.position+" "+c.transform.eulerAngles);
+            if(c.orthographic) continue;
+            c.enabled=true;
+            if(!world || c.depth<world.depth) world=c;
+        }
+        panel.SetActive(firstUI!=null);
+        panel.renderer.sharedMaterial=world?translucent:opaque;
+        Quaternion panelRotation=playing?Quaternion.Inverse(Quaternion.Euler(0,heading,0))*aim:Quaternion.identity;
+        panel.transform.rotation=panelRotation;
+        panel.transform.position=panelRotation*Vector3.forward*Depth;
+        dot.SetActive(!playing);
+        dot.transform.position=new Vector3((uv.x-.5f)*Width,(uv.y-.5f)*Height,Depth-.012f);
+        beam.enabled=laser;
+        if(laser) { beam.SetPosition(0,hand); beam.SetPosition(1,dot.transform.position); }
+        for(int i=0;i<2;i++)
+        {
+            Pose p=eyes[i];
+            if(world)
+            {
+                view.CopyFrom(world);
+                view.enabled=false;
+                view.targetTexture=targets[i];
+                view.cullingMask &= ~(1<<Overlay);
+                view.depthTextureMode=DepthTextureMode.None;
+                view.renderingPath=RenderingPath.Forward;
+                view.hdr=false;
+                view.rect=new Rect(0,0,1,1);
+                Quaternion basis=body?Quaternion.Euler(0,heading,0):world.transform.rotation;
+                transform.position=world.transform.position+basis*p.position;
+                transform.rotation=basis*p.rotation;
+                view.ResetWorldToCameraMatrix();
+                view.projectionMatrix=projections[i];
+                view.Render();
+            }
+            view.targetTexture=targets[i];
+            view.cullingMask=1<<Overlay;
+            view.clearFlags=world?CameraClearFlags.Depth:CameraClearFlags.Color;
+            view.backgroundColor=Color.black;
+            transform.position=p.position;
+            transform.rotation=p.rotation;
+            view.ResetWorldToCameraMatrix();
+            view.projectionMatrix=projections[i];
+            view.Render();
+        }
+        // Unity recreates the D3D resources when the game applies its
+        // saved screen mode after the startup scene.
+        for(int i=0;i<2;i++)
+        {
+            IntPtr next=targets[i].GetNativeTexturePtr();
+            if(next==bound[i] && next!=IntPtr.Zero) continue;
+            if(next==IntPtr.Zero || SetEye(i,next,1)==0) return;
+            bound[i]=next;
+        }
+        UnityRenderEvent(1);
+    }
+
+    void OnApplicationQuit() { UnityRenderEvent(3); }
+}

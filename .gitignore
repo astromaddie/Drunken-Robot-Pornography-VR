@@ -1,0 +1,10 @@
+*.dll
+*.exe
+*.obj
+*.lib
+*.def
+*.ppm
+*.log
+openvr_capi.h
+drp_*.json
+__pycache__/

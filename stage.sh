@@ -1,0 +1,22 @@
+#!/bin/sh
+# stage.sh DEPOT EMPTY_DESTINATION
+set -eu
+src=$(cd "$(dirname "$0")" && pwd)
+depot=$(cd "$1" && pwd)
+dest=$2
+test ! -e "$dest"
+: "${CECIL:?set CECIL to Mono.Cecil.dll}"
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+sh "$src/build.sh" "$work"
+d=$depot/DRP_Data/Managed
+cp "$src/Patch.cs" "$src/FrameVR.cs" "$work/"
+(cd "$work" && . "$src/managed.sh")
+mkdir "$dest"
+cp -R "$depot/DRP_Data" "$dest/"
+cp "$depot/DRP.exe" "$depot/steam_api.dll" "$depot/controller.vdf" "$work/openvr_api.dll" "$dest/"
+cp "$work/DRPBridge.dll" "$dest/DRP_Data/Plugins/"
+cp "$work/FrameVR.dll" "$dest/DRP_Data/Managed/"
+cp "$work/patched.dll" "$dest/DRP_Data/Managed/Assembly-CSharp.dll"
+echo 209060 > "$dest/steam_appid.txt"
+python3 "$src/bindings.py" "$dest"
