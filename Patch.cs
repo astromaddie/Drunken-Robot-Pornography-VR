@@ -4,6 +4,40 @@ using Mono.Cecil.Cil;
 
 class Patch
 {
+    // LateUpdate calls DoHealthFade for every piece on every frame. Only
+    // channel changes and initialisation replace the underlying base colour.
+    internal static void CacheHealthFade(ModuleDefinition game)
+    {
+        var type=game.GetType("TitanMaterialInfo");
+        var flags=FieldAttributes.Private | FieldAttributes.NotSerialized;
+        var valid=new FieldDefinition("vrFadeValid",flags,game.TypeSystem.Boolean);
+        var last=new FieldDefinition("vrLastFade",flags,game.TypeSystem.Single);
+        type.Fields.Add(valid);
+        type.Fields.Add(last);
+        foreach(string name in new[]{"Awake","UpdateChannelSettings"})
+        {
+            var reset=type.Methods.Single(m => m.Name==name).Body;
+            var first=reset.Instructions.First();
+            var edit=reset.GetILProcessor();
+            edit.InsertBefore(first,edit.Create(OpCodes.Ldarg_0));
+            edit.InsertBefore(first,edit.Create(OpCodes.Ldc_I4_0));
+            edit.InsertBefore(first,edit.Create(OpCodes.Stfld,valid));
+        }
+        var body=type.Methods.Single(m => m.Name=="DoHealthFade").Body;
+        var il=body.GetILProcessor();
+        var start=body.Instructions.First();
+        var changed=il.Create(OpCodes.Ldarg_0);
+        foreach(var op in new[]{
+            il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Ldfld,valid),
+            il.Create(OpCodes.Brfalse,changed),
+            il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Ldfld,last),
+            il.Create(OpCodes.Ldarg_1),il.Create(OpCodes.Bne_Un,changed),
+            il.Create(OpCodes.Ret),
+            changed,il.Create(OpCodes.Ldarg_1),il.Create(OpCodes.Stfld,last),
+            il.Create(OpCodes.Ldarg_0),il.Create(OpCodes.Ldc_I4_1),il.Create(OpCodes.Stfld,valid)
+        }) il.InsertBefore(start,op);
+    }
+
     static void Main(string[] args)
     {
         var resolver = new DefaultAssemblyResolver();
@@ -43,6 +77,7 @@ class Patch
                     call.Parameters.Select(p => p.ParameterType.FullName)));
             if (replacement != null) op.Operand = game.ImportReference(replacement);
         }
+        CacheHealthFade(game);
         game.Write(args[2]);
     }
 }

@@ -38,6 +38,9 @@ public sealed class FrameVR : MonoBehaviour
     RenderTexture ui;
     Material translucent, opaque;
     Camera view;
+    Mesh panelMesh;
+    bool drawHud;
+    Matrix4x4 hudMatrix;
     GameObject panel, dot;
     LineRenderer beam;
     GameObject hover, down;
@@ -93,6 +96,7 @@ public sealed class FrameVR : MonoBehaviour
         opaque.mainTexture=ui;
         surface.mainTexture=ui;
         panel=Quad("Menu",surface,new Vector3(Width,Height,1));
+        panelMesh=panel.GetComponent<MeshFilter>().sharedMesh;
         panel.transform.position=Vector3.forward*Depth;
         var ink=new Material(Shader.Find("Sprites/Default"));
         ink.color=new Color(.05f,.95f,1);
@@ -252,6 +256,15 @@ public sealed class FrameVR : MonoBehaviour
         }
     }
 
+    // Draw the arena HUD while the eye is still bound. Its transform is
+    // relative to the tracking origin, so give it the same basis as the eye.
+    void OnPostRender()
+    {
+        if(!drawHud) return;
+        GL.Clear(true,false,Color.clear);
+        if(translucent.SetPass(0)) Graphics.DrawMeshNow(panelMesh,hudMatrix);
+    }
+
     Camera[] sources;
     Camera firstUI;
     CameraClearFlags savedFlags;
@@ -259,7 +272,9 @@ public sealed class FrameVR : MonoBehaviour
     void LateUpdate()
     {
         Poll();
-        sources=Camera.allCameras;
+        int count=Camera.allCamerasCount;
+        if(sources==null || sources.Length!=count) sources=new Camera[count];
+        Camera.GetAllCameras(sources);
         if(!playing) Pointer(sources);
         firstUI=null;
         foreach(Camera c in sources)
@@ -298,7 +313,8 @@ public sealed class FrameVR : MonoBehaviour
             c.enabled=true;
             if(!world || c.depth<world.depth) world=c;
         }
-        panel.SetActive(firstUI!=null);
+        bool inlineHud=playing && world;
+        panel.SetActive(firstUI!=null && !inlineHud);
         panel.renderer.sharedMaterial=world?translucent:opaque;
         Quaternion panelRotation=playing?Quaternion.Inverse(Quaternion.Euler(0,heading,0))*aim:Quaternion.identity;
         panel.transform.rotation=panelRotation;
@@ -312,7 +328,7 @@ public sealed class FrameVR : MonoBehaviour
             Pose p=eyes[i];
             if(world)
             {
-                view.CopyFrom(world);
+                if(i==0 || !inlineHud) view.CopyFrom(world);
                 view.enabled=false;
                 view.targetTexture=targets[i];
                 view.cullingMask &= ~(1<<Overlay);
@@ -325,7 +341,14 @@ public sealed class FrameVR : MonoBehaviour
                 transform.rotation=basis*p.rotation;
                 view.ResetWorldToCameraMatrix();
                 view.projectionMatrix=projections[i];
-                view.Render();
+                if(inlineHud && firstUI)
+                {
+                    hudMatrix=Matrix4x4.TRS(world.transform.position,basis,Vector3.one)*panel.transform.localToWorldMatrix;
+                    drawHud=true;
+                }
+                try { view.Render(); }
+                finally { drawHud=false; }
+                if(inlineHud) continue;
             }
             view.targetTexture=targets[i];
             view.cullingMask=1<<Overlay;

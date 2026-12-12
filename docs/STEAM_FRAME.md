@@ -56,3 +56,17 @@ In a temporary build I simulated clicks on Play, the Finnegan Stadium map marker
 The opening arena submitted 300 pairs in 3.327 seconds between pairs 2250 and 2550. That sample faced a nearby wall. The heavier Bangalore arena with a Titan in view submitted 450 pairs in 9.987 seconds between pairs 1800 and 2250. That's about 45 fps. I kept full eye resolution, lowered the Unity quality preset and routed the menu cameras directly to the panel. The panel uses an opaque material on the map so the background survives the game's alpha channel.
 
 The game reports an error fetching the old tournament file (HTTP 404) in both the flat and VR copies. I tested the campaign. The editors and Workshop flows are outside these checks.
+
+## Bangalore frame time
+
+I kept the 1728 × 1728 targets and the 90 Hz Steam setting. During play I draw the HUD at the end of each world camera render. That saves two camera renders per stereo pair. Menus still use their own camera for the pointer and beam. I also reuse the camera list and copy the world camera settings once for both eyes.
+
+I used a temporary Steam build with saves, scores and achievements disabled. I loaded `aaa_bangalore_wednesday` with ArenaIO.LoadJsonOfficial, ArenaIO.GetSequence and ArenaManager.ExecuteArenaNow. Standing at (0, 14, 62) gave 299 intervals in 3.323 seconds after warmup. That view missed the slowdown.
+
+To reproduce the heavy view I set the head pitch to −18°, held fire, used the jetpack for the first 79 updates and pushed forward at 0.55 for 119 updates. At (0, 8.8, 44) the original took 7.82 seconds for 299 intervals. Halving both viewport dimensions took 7.51 seconds. Skipping the HUD took 6.66 seconds. Across those tests the busiest thread used roughly 76–90% of a CPU core. The render calls alone took 10–13 ms per pair. The 90 Hz budget for the entire frame is 11.11 ms.
+
+I also tried hiding the 214 connector beams in alternating windows. It still took about 4 seconds for 179 intervals. I kept all the beams. The Titan material patch skips repeated health colour writes and invalidates the cached fraction when the game sets up or retints the material.
+
+For the final test I stopped pushing forward when Z reached 44. Momentum and enemy hits varied the path. I checked both full-size eye captures at update 220. All 264 Titan material components had cached a health fraction. I called DoHealthFade 40 times on each in four groups, alternating the fraction by 0.001 in the first and last groups and keeping it constant in the middle two. The changing groups took 8.05 and 4.93 ms. The cached groups took 0.55 and 0.50 ms. That saves roughly 0.1–0.2 ms for a frame of unchanged colours in this isolated test.
+
+I excluded the capture and load windows. In two close combat windows, 179 intervals took 4.70 and 4.38 seconds. At (0, 8.8, 42.7) the last three windows took 3.99, 3.85 and 4.01 seconds. That's about 38–47 fps, with 167–179 intervals over 16.6 ms per window. I didn't measure a consistent overall frame rate improvement. A pass at 90 Hz would need sustained 11.11 ms frame delivery in combat. All runs were off-head.
