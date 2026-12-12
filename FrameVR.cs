@@ -164,11 +164,22 @@ public sealed class FrameVR : MonoBehaviour
         }
     }
 
-    static void Poll()
+    int poseFrame=-1;
+    bool submitted, boundBeforeDraw;
+
+    void FinishSubmit()
     {
-        if(!instance || frame==Time.frameCount) return;
-        frame=Time.frameCount;
-        if(FrameQuitRequested()!=0) { Application.Quit(); return; }
+        if(!submitted) return;
+        // Unity 4 synchronizes its graphics queue on a native texture query.
+        targets[0].GetNativeTexturePtr();
+        submitted=false;
+    }
+
+    void ReadPose()
+    {
+        if(poseFrame==frame) return;
+        FinishSubmit();
+        poseFrame=frame;
         float beforePose=Time.realtimeSinceStartup;
         for(int i=0;i<2;i++)
         {
@@ -181,17 +192,28 @@ public sealed class FrameVR : MonoBehaviour
             eyes[i]=p;
             projections[i]=projection.transpose;
         }
-        instance.poseWait=Time.realtimeSinceStartup-beforePose;
+        poseWait=Time.realtimeSinceStartup-beforePose;
+    }
+
+    static void Poll()
+    {
+        if(!instance || frame==Time.frameCount) return;
+        frame=Time.frameCount;
+        if(FrameQuitRequested()!=0) { Application.Quit(); return; }
         var player=JetPlayerMovement.Singleton;
         playing=player && PlayerCamera.Singleton && PlayerCamera.Singleton.inputEnabled && Time.timeScale>0;
+        // During tracked play the simulation can run while the graphics
+        // thread submits the previous pair. Head aim needs the pose now.
+        if(!playing || player!=body) instance.ReadPose();
         if(player && player!=body) { body=player; heading=body.curRot; }
         prior=mask;
         mask=FrameRead(out x,out y,out dx,out dy,playing?0:1);
-        if((mask & ~prior & 64)!=0) Recenter();
+        if((mask & ~prior & 64)!=0) { Recenter(); instance.ReadPose(); }
         int status=FrameAim(out hand,out direction,out handUp);
         laser=status==1;
         if(playing)
         {
+            if(!laser) instance.ReadPose();
             if(Mathf.Abs(dx)<.3f) turnReady=true;
             if(turnReady && Mathf.Abs(dx)>.7f) { heading+=Mathf.Sign(dx)*30; turnReady=false; }
             aim=Quaternion.Euler(0,heading,0)*(laser ? Quaternion.LookRotation(direction,handUp) : eyes[0].rotation);
@@ -360,6 +382,7 @@ public sealed class FrameVR : MonoBehaviour
     // Only the original game object participates in collision detection.
     sealed class Trace
     {
+        public bool active;
         public Transform head, shot;
         public LineRenderer tail;
         public Vector3 origin, forward;
@@ -393,8 +416,11 @@ public sealed class FrameVR : MonoBehaviour
 
     void StartTrace(PlayerBulletBase bullet)
     {
-        int slot=nextTrace;
-        nextTrace=(nextTrace+1)%traces.Length;
+        // Reuse an idle tracer before allocating another Unity renderer.
+        int slot=0;
+        while(slot<traces.Length && traces[slot]!=null && traces[slot].active) slot++;
+        if(slot==traces.Length) slot=nextTrace;
+        nextTrace=(slot+1)%traces.Length;
         Trace t=traces[slot];
         if(t==null)
         {
@@ -422,6 +448,7 @@ public sealed class FrameVR : MonoBehaviour
         t.shot=bullet.transform;
         t.origin=t.shot.position;
         t.forward=bullet.direction.normalized;
+        t.active=true;
         t.head.gameObject.SetActive(true);
     }
 
@@ -429,9 +456,10 @@ public sealed class FrameVR : MonoBehaviour
     {
         foreach(var t in traces)
         {
-            if(t==null || !t.head.gameObject.activeSelf) continue;
+            if(t==null || !t.active) continue;
             if(!t.shot || !t.shot.gameObject.activeInHierarchy)
             {
+                t.active=false;
                 t.head.gameObject.SetActive(false);
                 continue;
             }
@@ -633,6 +661,9 @@ public sealed class FrameVR : MonoBehaviour
     void LateUpdate()
     {
         Poll();
+        // Querying the first eye also drains the previous plugin event.
+        // Do this before Unity starts the HUD pass, not after drawing both eyes.
+        if(playing) boundBeforeDraw=BindEyes();
         CheckExplosionRings();
         int count=Camera.allCamerasCount;
         if(sources==null || sources.Length!=count) sources=new Camera[count];
@@ -659,6 +690,7 @@ public sealed class FrameVR : MonoBehaviour
     void Render()
     {
         Poll();
+        ReadPose();
         Camera[] cameras=sources ?? Camera.allCameras;
         Camera world=null;
         if(firstUI)
@@ -723,7 +755,7 @@ public sealed class FrameVR : MonoBehaviour
             }
         }
         float overlayEnd=Time.realtimeSinceStartup;
-        Submit();
+        if(playing ? boundBeforeDraw : BindEyes()) Submit();
         RecordTiming(overlayEnd,held);
     }
 
@@ -802,22 +834,35 @@ public sealed class FrameVR : MonoBehaviour
         total=wait=scene=overlay=submit=worst=0;
     }
 
-    void Submit()
+    bool BindEyes()
     {
-        // Unity recreates the D3D resources when the game applies its
-        // saved screen mode after the startup scene.
+        // Applying a saved screen mode can recreate the D3D resources.
         for(int i=0;i<2;i++)
         {
             IntPtr next=targets[i].GetNativeTexturePtr();
-            if(next==bound[i] && next!=IntPtr.Zero) continue;
-            if(next==IntPtr.Zero || SetEye(i,next,1)==0) return;
+            submitted=false;
+            if(next==IntPtr.Zero) return false;
+            if(next==bound[i]) continue;
+            if(SetEye(i,next,1)==0) return false;
             bound[i]=next;
         }
-        // Queue SteamVR on Unity's graphics thread. Flush the event before
-        // the next WaitGetPoses can advance the shared frame or eye handles.
-        GL.IssuePluginEvent(1);
-        targets[0].GetNativeTexturePtr();
+        return true;
     }
 
-    void OnApplicationQuit() { ClearHistory(); UnityRenderEvent(3); }
+    void Submit()
+    {
+        GL.IssuePluginEvent(1);
+        submitted=true;
+        if(!playing) FinishSubmit();
+    }
+
+    void OnApplicationQuit()
+    {
+        StopAllCoroutines();
+        FinishSubmit();
+        if(view) view.targetTexture=null;
+        RenderTexture.active=null;
+        ClearHistory();
+        UnityRenderEvent(3);
+    }
 }

@@ -167,3 +167,33 @@ vr=/opt/steamvr/bin/linuxarm64/vrcmd
 ```
 
 To return to the previous profile, restore 90 Hz and automatic throttling in DRP's SteamVR settings. The original section had only `preferredRefreshRate` set. Setting the throttle count to zero manually still overrides automatic pacing.
+
+## Overlapping submission with the game update
+
+I now use 90 Hz with automatic throttling overridden and one extra prediction frame. Run these commands on the Frame with DRP closed. The previous 60 fps profile above remains an option for heavier levels.
+
+```sh
+vr=/opt/steamvr/bin/linuxarm64/vrcmd
+"$vr" --set-settings-float steam.app.209060.preferredRefreshRate 90
+"$vr" --set-settings-int steam.app.209060.additionalFramesToPredict 1
+"$vr" --set-settings-int steam.app.209060.framesToThrottle 0
+```
+
+During tracked play I let the graphics thread submit the previous pair while Unity advances the game. I synchronize on the eye texture handles in LateUpdate before the HUD cameras run. I read the current head pose before drawing the world. Movement uses the last rendered head direction, so its reference can trail a turn by one update. Menus, head aiming and entry into play read the pose early. The submit column now measures queuing during play. The synchronization cost still counts toward the full frame interval.
+
+I reused inactive tracers and kept the original per-eye cameras, 1728 × 1728 targets and effects. I kept the Titan connecting lines after disabling them changed both eye captures in Galactic Parking. I left CPU placement and x86 memory ordering at their defaults. Relaxed ordering improved some benchmarks but one launch stalled before the menu.
+
+I tested off-head from Steam with the normal simulation clock, saves and uploads disabled, a fixed view pitched −16°, forward movement on updates 161–235 and simulated trigger input. I counted new projectile traces to verify firing. The table gives application fps over the last 200 intervals of each 240-update block starting at arena update 300.
+
+| Scene | First | Second | Third |
+| --- | ---: | ---: | ---: |
+| Finnegan Stadium, firing from update 21 | 89.87 | 87.65 | 89.99 |
+| Galactic Parking opening, firing from update 21 | 88.04 | 88.44 | |
+| Galactic Parking, early Titan, previous build | 55.51 | 55.57 | |
+| Galactic Parking, early Titan, updated | 62.62 | 62.64 | 61.65 |
+
+For the early Titan runs I gave 2,000 points at update 20 and fired from update 211. Both builds used the same 90 Hz profile. Hits and elapsed simulation time changed the path slightly. The first two windows averaged 55.54 and 62.63 fps across 400 intervals each. The result falls short of sustained 90 fps against the Titan.
+
+In Finnegan Stadium I counted 106 shots. I sampled OpenVR GetFrameTiming seven frames back, discarded the first 35 records per block to allow for the log polling delay and checked the number of presents. All 211 samples in the first block and all 204 in the third presented once. Of 207 samples in the middle block, one presented twice and one five times. The samples overlap the timing windows but don't have exactly the same boundaries.
+
+Some scripted Application.Quit runs on both builds logged a crash after Steam shutdown. Clearing the active render texture removed a release warning. The Finnegan run exited cleanly, but I haven't established a fix for that intermittent shutdown fault.
