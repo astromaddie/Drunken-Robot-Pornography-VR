@@ -38,6 +38,44 @@ class Patch
         }) il.InsertBefore(start,op);
     }
 
+    internal static void PatchShots(ModuleDefinition game,TypeDefinition vr)
+    {
+        // Suppress only the dark spawn sprite. The original coroutine still
+        // owns the particle lifetime, warning, sky transition and white flash.
+        var spawn=game.GetType("TitanSpawner").NestedTypes.Single(t=>
+            t.Name.StartsWith("<DoSpawnCoroutine>")).Methods.Single(m=>m.Name=="MoveNext").Body;
+        var store=spawn.Instructions.Single(i=>i.OpCode==OpCodes.Stfld &&
+            ((FieldReference)i.Operand).Name.StartsWith("<voidPart>"));
+        var edit=spawn.GetILProcessor();
+        edit.InsertBefore(store,edit.Create(OpCodes.Dup));
+        edit.InsertBefore(store,edit.Create(OpCodes.Call,
+            game.ImportReference(vr.Methods.Single(m=>m.Name=="SpawnEffect"))));
+
+        var update=game.GetType("JetPlayer").Methods.Single(m=>m.Name=="Update").Body;
+        // Only the Phoenix ray and the ordinary projectile spawn. Leave
+        // camera-relative spread, audio positions and damage rules alone.
+        // Match the original members, since inserting AimPlayer shifts
+        // byte offsets when upgrading an already patched Steam copy.
+        var code=update.Instructions;
+        var phoenix=code.First(i=>i.OpCode==OpCodes.Callvirt &&
+            ((MethodReference)i.Operand).FullName.Contains("UnityEngine.Camera::ViewportToWorldPoint("));
+        var tip=code.Single(i=>i.OpCode==OpCodes.Ldfld &&
+            ((FieldReference)i.Operand).FullName.EndsWith(" JetPlayer::gunTip")).Next;
+        var speed=code.Single(i=>i.OpCode==OpCodes.Stfld &&
+            ((FieldReference)i.Operand).FullName.EndsWith(" ProjectileBase::speed"));
+        if(tip.OpCode!=OpCodes.Callvirt || ((MethodReference)tip.Operand).Name!="get_position" ||
+            update.Variables[28].VariableType.Name!="PlayerBulletBase")
+            throw new System.InvalidOperationException("JetPlayer bullet changed");
+        phoenix.OpCode=tip.OpCode=OpCodes.Call;
+        phoenix.Operand=game.ImportReference(vr.Methods.Single(m=>m.Name=="PhoenixOrigin"));
+        tip.Operand=game.ImportReference(vr.Methods.Single(m=>m.Name=="ShotOrigin"));
+        var il=update.GetILProcessor();
+        var next=speed.Next;
+        il.InsertBefore(next,il.Create(OpCodes.Ldloc,update.Variables[28]));
+        il.InsertBefore(next,il.Create(OpCodes.Call,
+            game.ImportReference(vr.Methods.Single(m=>m.Name=="ShowShot"))));
+    }
+
     static void Main(string[] args)
     {
         var resolver = new DefaultAssemblyResolver();
@@ -78,6 +116,7 @@ class Patch
             if (replacement != null) op.Operand = game.ImportReference(replacement);
         }
         CacheHealthFade(game);
+        PatchShots(game,vr);
         game.Write(args[2]);
     }
 }

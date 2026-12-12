@@ -19,7 +19,15 @@ static Matrix matrix(HmdMatrix34_t raw) {
     return m;
 }
 #include "frame_input.h"
-static bool tracked=true;
+static int events=2,ack;
+static bool nextEvent(struct VREvent_t *event,uint32_t size) {
+    assert(size==sizeof(*event));
+    if(!events) return false;
+    event->eventType=--events ? EVREventType_VREvent_ButtonPress : EVREventType_VREvent_Quit;
+    return true;
+}
+static void acknowledge(void) { ack++; }
+static bool tracked=true,rolled;
 static EVRInputError getAim(VRActionHandle_t id,ETrackingUniverseOrigin space,
                              InputPoseActionData_t *p,uint32_t size,VRInputValueHandle_t device) {
     assert(id==22 && space==ETrackingUniverseOrigin_TrackingUniverseSeated);
@@ -27,6 +35,7 @@ static EVRInputError getAim(VRActionHandle_t id,ETrackingUniverseOrigin space,
     p->bActive=p->pose.bDeviceIsConnected=true;
     p->pose.bPoseIsValid=tracked;
     p->pose.mDeviceToAbsoluteTracking=(HmdMatrix34_t){{{1,0,0,2},{0,1,0,4},{0,0,1,0}}};
+    if(rolled) p->pose.mDeviceToAbsoluteTracking=(HmdMatrix34_t){{{0,-1,0,2},{1,0,0,4},{0,0,1,0}}};
     return 0;
 }
 
@@ -62,16 +71,23 @@ int main(void) {
         .GetAnalogActionData=analog,.GetDigitalActionData=digital};
     table.GetPoseActionDataForNextFrame=getAim;
     aim=22;
-    Vec o,d;
+    Vec o,d,u;
     input=&table;
     systemTable.IsInputAvailable=available;
     for(int i=0;i<Actions;i++) handles[i]=i;
     assert(!poll(1));
-    assert(FrameAim(&o,&d)==1 && o.x==1 && o.y==2 && o.z==3 && d.z==1);
+    assert(FrameAim(&o,&d,&u)==1 && o.x==1 && o.y==2 && o.z==3 && d.z==1);
+    assert(u.y==1 && u.x==0 && u.z==0);
+    rolled=true;
+    assert(FrameAim(&o,&d,&u)==1 && u.x==-1 && u.y==0 && d.z==1);
+    rolled=false;
+    systemTable.PollNextEvent=nextEvent;
+    systemTable.AcknowledgeQuit_Exiting=acknowledge;
+    assert(FrameQuitRequested() && ack==1 && !FrameQuitRequested());
     center.c=0; center.s=1;
-    assert(FrameAim(&o,&d)==1 && o.x==3 && o.z==-1 && d.x==1 && d.z==0);
+    assert(FrameAim(&o,&d,&u)==1 && o.x==3 && o.z==-1 && d.x==1 && d.z==0);
     tracked=false;
-    assert(!FrameAim(&o,&d));
+    assert(!FrameAim(&o,&d,&u));
     tracked=true;
     for(int i=0;i<4;i++) {
         for(int sign=-1;sign<=1;sign+=2) {
@@ -94,7 +110,7 @@ int main(void) {
     sticks[2]=1;
     focused=false;
     assert(!poll(1) && !result[2]);
-    assert(!FrameAim(&o,&d));
+    assert(!FrameAim(&o,&d,&u));
     focused=true;
     assert(!poll(1) && !result[2]);
     down=0;
@@ -103,8 +119,8 @@ int main(void) {
     down=1;
     sticks[2]=1;
     assert(poll(1)==1 && result[2]==1);
-    assert(FrameAim(&o,&d)==2);
-    assert(poll(0)==1 && FrameAim(&o,&d)==1);
+    assert(FrameAim(&o,&d,&u)==2);
+    assert(poll(0)==1 && FrameAim(&o,&d,&u)==1);
     sticks[2]=0;
     assert(FrameRead(result,result+1,result+2,result+3,0)==1 && result[2]==0);
     puts("Frame axes, button masks, menu routing and focus rearming passed");

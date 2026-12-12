@@ -31,7 +31,7 @@ Add DRP.exe to Steam, set the starting directory to its folder and enable the VR
 | X | | Use a powerup |
 | Y | | Gargle |
 
-The right hand supplies a direction. Shots still originate at the game's camera. I use the head direction when SteamVR doesn't have a valid controller pose. The stick takes over the pointer until you move the controller about 6° or 8 cm.
+I use the right controller's aim pose for the gun, including wrist roll. The tip sits 32 cm forward of the controller origin. Both standard shots and the Phoenix ray start there. The reticle approximates convergence at 15 m, so there's parallax up close. When SteamVR loses the pose I fall back to the game's gun placement and head aim. The stick takes over the pointer until you move the controller about 6° or 8 cm.
 
 ## Rendering
 
@@ -70,3 +70,15 @@ I also tried hiding the 214 connector beams in alternating windows. It still too
 For the final test I stopped pushing forward when Z reached 44. Momentum and enemy hits varied the path. I checked both full-size eye captures at update 220. All 264 Titan material components had cached a health fraction. I called DoHealthFade 40 times on each in four groups, alternating the fraction by 0.001 in the first and last groups and keeping it constant in the middle two. The changing groups took 8.05 and 4.93 ms. The cached groups took 0.55 and 0.50 ms. That saves roughly 0.1–0.2 ms for a frame of unchanged colours in this isolated test.
 
 I excluded the capture and load windows. In two close combat windows, 179 intervals took 4.70 and 4.38 seconds. At (0, 8.8, 42.7) the last three windows took 3.99, 3.85 and 4.01 seconds. That's about 38–47 fps, with 167–179 intervals over 16.6 ms per window. I didn't measure a consistent overall frame rate improvement. A pass at 90 Hz would need sustained 11.11 ms frame delivery in combat. All runs were off-head.
+
+## Hand tracking and visual checks
+
+I used a temporary Bangalore build with the same save, achievement and score restrictions as the frame time test. I set the head level, aimed 12° up, moved the simulated hand from (0.25, −0.25, 0.4) to (−0.2, −0.25, 0.4) metres at update 140 and rolled it 35°. I held fire from update 51 and used the jetpack from 81 through 189. I captured the UI and both eyes at updates 40, 90, 200 and 360. Earlier runs also captured 165. The model followed the simulated hand. The distance from the rendered tip to the computed spawn point stayed below 0.000004 m in the samples. I haven't checked physical grip comfort or played through the Phoenix powerup.
+
+The original HUD texture had a filled blue bar at full power and an empty bar with _BarValue at 0.02. The old eye render lost the coloured fill. Premultiplied blending keeps the meter colours, reticle and icons. I saw power drain and recharge. The health bar was visible but stayed full in the samples. I added a small outlined disc and a short fading trail that follow each player projectile with normal depth testing. I left the game in charge of collisions and damage.
+
+I captured the world before drawing the HUD and found the dark circle there. I drew each test frame again with TitanAppearVoid_New enabled. At update 90 the effect darkened the blue channel by more than 10 out of 255 in 31,556 left-eye pixels. At update 200 it affected 18,883 pixels. I suppressed that sprite and kept the spawn timing, sky change, warning and white flash.
+
+Update the native bridge and both managed DLLs together. The pose call now returns the hand's up vector as well. The input test covers wrist roll, loss of tracking, draining an unrelated event and acknowledging a SteamVR quit event once.
+
+The installed build submitted 900 tracked pairs with zero failed pairs on launch. Steam registered the process under app 209060 while the shortcut launched as 3201056622. TerminateApp on the shortcut game ID didn't produce a logged OpenVR quit event or stop the process in 12 seconds. I stopped the verified DRP.exe process directly. The Steam Stop issue is still open.

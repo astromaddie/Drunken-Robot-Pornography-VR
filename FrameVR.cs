@@ -18,13 +18,14 @@ public sealed class FrameVR : MonoBehaviour
     [DllImport(Lib, CallingConvention=C)] static extern void UnityRenderEvent(int id);
     [DllImport(Lib, CallingConvention=C)] static extern void Recenter();
     [DllImport(Lib, CallingConvention=C)] static extern int FrameRead(out float x,out float y,out float dx,out float dy,int menu);
-    [DllImport(Lib, CallingConvention=C)] static extern int FrameAim(out Vector3 p,out Vector3 d);
+    [DllImport(Lib, CallingConvention=C)] static extern int FrameAim(out Vector3 p,out Vector3 d,out Vector3 up);
+    [DllImport(Lib, CallingConvention=C)] static extern int FrameQuitRequested();
 
     static FrameVR instance;
     static int mask, prior, frame = -1;
     static float x,y,dx,dy;
     static Vector2 uv = new Vector2(.5f,.5f);
-    static Vector3 hand, direction;
+    static Vector3 hand, direction, handUp;
     static bool laser, playing, turnReady = true;
     static float heading;
     static JetPlayerMovement body;
@@ -36,7 +37,7 @@ public sealed class FrameVR : MonoBehaviour
     RenderTexture[] targets = new RenderTexture[2];
     IntPtr[] bound = new IntPtr[2];
     RenderTexture ui;
-    Material translucent, opaque;
+    Material translucent, opaque, hud;
     Camera view;
     Mesh panelMesh;
     bool drawHud;
@@ -91,12 +92,17 @@ public sealed class FrameVR : MonoBehaviour
         }
         ui=Target(1280,720);
         var surface=translucent=new Material(Shader.Find("Unlit/Transparent"));
+        // Some DRP HUD shaders only write RGB. The UI target already
+        // contains their blended colour, including pixels with zero alpha.
+        hud=new Material(Shader.Find("Particles/Alpha Blended Premultiply"));
+        hud.mainTexture=ui;
         var fill=Shader.Find("Unlit/Texture");
         opaque=fill ? new Material(fill) : surface;
         opaque.mainTexture=ui;
         surface.mainTexture=ui;
         panel=Quad("Menu",surface,new Vector3(Width,Height,1));
-        panelMesh=panel.GetComponent<MeshFilter>().sharedMesh;
+        panelMesh=panel.GetComponent<MeshFilter>().mesh;
+        panelMesh.colors=new Color[]{Color.white,Color.white,Color.white,Color.white};
         panel.transform.position=Vector3.forward*Depth;
         var ink=new Material(Shader.Find("Sprites/Default"));
         ink.color=new Color(.05f,.95f,1);
@@ -122,6 +128,7 @@ public sealed class FrameVR : MonoBehaviour
     {
         if(!instance || frame==Time.frameCount) return;
         frame=Time.frameCount;
+        if(FrameQuitRequested()!=0) { Application.Quit(); return; }
         for(int i=0;i<2;i++)
         {
             Pose p;
@@ -139,13 +146,13 @@ public sealed class FrameVR : MonoBehaviour
         prior=mask;
         mask=FrameRead(out x,out y,out dx,out dy,playing?0:1);
         if((mask & ~prior & 64)!=0) Recenter();
-        int status=FrameAim(out hand,out direction);
+        int status=FrameAim(out hand,out direction,out handUp);
         laser=status==1;
         if(playing)
         {
             if(Mathf.Abs(dx)<.3f) turnReady=true;
             if(turnReady && Mathf.Abs(dx)>.7f) { heading+=Mathf.Sign(dx)*30; turnReady=false; }
-            aim=Quaternion.Euler(0,heading,0)*(laser ? Quaternion.LookRotation(direction) : eyes[0].rotation);
+            aim=Quaternion.Euler(0,heading,0)*(laser ? Quaternion.LookRotation(direction,handUp) : eyes[0].rotation);
             return;
         }
         if(status==2) stick=pending=true;
@@ -181,6 +188,149 @@ public sealed class FrameVR : MonoBehaviour
         {
             camera.curRot=new Vector3(Mathf.DeltaAngle(0,aim.eulerAngles.x),0,0);
             camera.transform.rotation=aim;
+        }
+    }
+
+    // DRP's gunStartPoint is camera-relative even when the model moves.
+    // Anchor the tip to the same point used at spawn. The original model
+    // measures about 32 cm from the controller pivot to the tip.
+    const float GripToTip=.32f;
+    static bool TrackedTip(out Vector3 tip)
+    {
+        tip=Vector3.zero;
+        var camera=JetPlayerCamera.Singleton;
+        if(!playing || !laser || !camera) return false;
+        tip=camera.transform.position+Quaternion.Euler(0,heading,0)*hand+
+            aim*Vector3.forward*GripToTip;
+        return true;
+    }
+
+    static bool PlaceGun(out Transform root,out Vector3 pos,out Quaternion rot)
+    {
+        root=null;
+        pos=Vector3.zero;
+        rot=Quaternion.identity;
+        Vector3 tip;
+        var gun=JetPlayerGunMovement.Singleton;
+        var player=JetPlayer.Singleton;
+        if(!TrackedTip(out tip) || !gun || !player || !player.gunTip) return false;
+        root=gun.transform;
+        if(!player.gunTip.IsChildOf(root)) return false;
+        pos=root.localPosition;
+        rot=root.localRotation;
+        root.rotation=aim;
+        root.position+=tip-player.gunTip.position;
+        return true;
+    }
+
+    public static void SpawnEffect(GameObject effect)
+    {
+        if(instance && effect && effect.renderer) effect.renderer.enabled=false;
+    }
+
+    public static Vector3 ShotOrigin(Transform tip)
+    {
+        Vector3 tracked;
+        return TrackedTip(out tracked) ? tracked : tip.position;
+    }
+
+    public static Vector3 PhoenixOrigin(Camera camera,Vector3 viewport)
+    {
+        var player=JetPlayer.Singleton;
+        return playing && laser && player && player.gunTip ? ShotOrigin(player.gunTip) : camera.ViewportToWorldPoint(viewport);
+    }
+
+    // A long, thin capsule disappears when viewed along its axis. Give
+    // the visible shot a small round head and a short, depth-tested tail.
+    // Only the original game object participates in collision detection.
+    sealed class Trace
+    {
+        public Transform head, shot;
+        public LineRenderer tail;
+        public Vector3 origin, forward;
+    }
+    readonly Trace[] traces=new Trace[48];
+    int nextTrace;
+    Material tracerInk, tracerHead;
+
+    // A dark edge keeps the bright core visible against the white hit flash.
+    static Texture2D ShotDisc()
+    {
+        var disc=new Texture2D(32,32,TextureFormat.RGBA32,true);
+        disc.wrapMode=TextureWrapMode.Clamp;
+        for(int y=0;y<32;y++)
+        for(int x=0;x<32;x++)
+        {
+            float r=new Vector2(x-15.5f,y-15.5f).magnitude;
+            Color c=Color.Lerp(new Color(1,1,.86f),new Color(1,.65f,.02f),r/9);
+            c=Color.Lerp(c,new Color(.18f,.045f,.01f),r-10);
+            c.a=Mathf.Clamp01(15-r);
+            disc.SetPixel(x,y,c);
+        }
+        disc.Apply(true,true);
+        return disc;
+    }
+
+    public static void ShowShot(PlayerBulletBase bullet)
+    {
+        if(instance && playing) instance.StartTrace(bullet);
+    }
+
+    void StartTrace(PlayerBulletBase bullet)
+    {
+        int slot=nextTrace;
+        nextTrace=(nextTrace+1)%traces.Length;
+        Trace t=traces[slot];
+        if(t==null)
+        {
+            if(!tracerInk)
+            {
+                tracerInk=new Material(Shader.Find("Sprites/Default"));
+                tracerInk.color=new Color(1,.85f,.32f,1);
+                tracerHead=new Material(tracerInk.shader);
+                tracerHead.mainTexture=ShotDisc();
+            }
+            var o=GameObject.CreatePrimitive(PrimitiveType.Quad);
+            o.name="VR shot";
+            o.collider.enabled=false;
+            Destroy(o.collider);
+            DontDestroyOnLoad(o);
+            o.renderer.sharedMaterial=tracerHead;
+            t=traces[slot]=new Trace();
+            t.head=o.transform;
+            t.tail=o.AddComponent<LineRenderer>();
+            t.tail.sharedMaterial=tracerInk;
+            t.tail.useWorldSpace=true;
+            t.tail.SetVertexCount(2);
+            t.tail.SetColors(new Color(1,.45f,.1f,0),Color.white);
+        }
+        t.shot=bullet.transform;
+        t.origin=t.shot.position;
+        t.forward=bullet.direction.normalized;
+        t.head.gameObject.SetActive(true);
+    }
+
+    void UpdateTraces(Vector3 viewer)
+    {
+        foreach(var t in traces)
+        {
+            if(t==null || !t.head.gameObject.activeSelf) continue;
+            if(!t.shot || !t.shot.gameObject.activeInHierarchy)
+            {
+                t.head.gameObject.SetActive(false);
+                continue;
+            }
+            Vector3 at=t.shot.position;
+            Vector3 offset=at-viewer;
+            float width=Mathf.Clamp(offset.magnitude*.012f,.05f,.64f);
+            if(offset.sqrMagnitude>.00001f) t.head.rotation=Quaternion.LookRotation(offset);
+            t.head.position=at;
+            t.head.localScale=Vector3.one*width;
+            float length=Mathf.Min(3.2f,Vector3.Distance(at,t.origin));
+            t.tail.enabled=length>.001f;
+            t.tail.SetWidth(width*.15f,width*.75f);
+            t.tail.SetPosition(0,at-length*t.forward);
+            t.tail.SetPosition(1,at);
         }
     }
 
@@ -262,7 +412,7 @@ public sealed class FrameVR : MonoBehaviour
     {
         if(!drawHud) return;
         GL.Clear(true,false,Color.clear);
-        if(translucent.SetPass(0)) Graphics.DrawMeshNow(panelMesh,hudMatrix);
+        if(hud.SetPass(0)) Graphics.DrawMeshNow(panelMesh,hudMatrix);
     }
 
     Camera[] sources;
@@ -316,13 +466,39 @@ public sealed class FrameVR : MonoBehaviour
         bool inlineHud=playing && world;
         panel.SetActive(firstUI!=null && !inlineHud);
         panel.renderer.sharedMaterial=world?translucent:opaque;
-        Quaternion panelRotation=playing?Quaternion.Inverse(Quaternion.Euler(0,heading,0))*aim:Quaternion.identity;
+        Quaternion panelRotation=Quaternion.identity;
+        if(playing)
+        {
+            // Converge the reticle near a typical target without rolling
+            // the whole HUD when the player twists their wrist.
+            Vector3 ray=Quaternion.Inverse(Quaternion.Euler(0,heading,0))*(aim*Vector3.forward);
+            panelRotation=laser?Quaternion.LookRotation(ray*15+hand):eyes[0].rotation;
+        }
         panel.transform.rotation=panelRotation;
         panel.transform.position=panelRotation*Vector3.forward*Depth;
         dot.SetActive(!playing);
         dot.transform.position=new Vector3((uv.x-.5f)*Width,(uv.y-.5f)*Height,Depth-.012f);
         beam.enabled=laser;
         if(laser) { beam.SetPosition(0,hand); beam.SetPosition(1,dot.transform.position); }
+        if(world) UpdateTraces(world.transform.position);
+        Transform root;
+        Vector3 savedPosition;
+        Quaternion savedRotation;
+        bool held=PlaceGun(out root,out savedPosition,out savedRotation);
+        try { DrawEyes(world,inlineHud); }
+        finally
+        {
+            if(held && root)
+            {
+                root.localPosition=savedPosition;
+                root.localRotation=savedRotation;
+            }
+        }
+        Submit();
+    }
+
+    void DrawEyes(Camera world,bool inlineHud)
+    {
         for(int i=0;i<2;i++)
         {
             Pose p=eyes[i];
@@ -360,6 +536,10 @@ public sealed class FrameVR : MonoBehaviour
             view.projectionMatrix=projections[i];
             view.Render();
         }
+    }
+
+    void Submit()
+    {
         // Unity recreates the D3D resources when the game applies its
         // saved screen mode after the startup scene.
         for(int i=0;i<2;i++)

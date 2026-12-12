@@ -100,7 +100,7 @@ API int FrameRead(float *x,float *y,float *dx,float *dy,int menu) {
 
 // Read the hand in the same space as this frame’s HMD.
 // Return 2 for a deliberate stick override, 0 for unavailable tracking.
-API int FrameAim(Vec *origin,Vec *direction) {
+API int FrameAim(Vec *origin,Vec *direction,Vec *up) {
     if(usingStick && stickOverride) return 2;
     if(!canAim || !input || !valid || recenter) return 0;
     InputPoseActionData_t data={0};
@@ -113,6 +113,22 @@ API int FrameAim(Vec *origin,Vec *direction) {
     Matrix hand=relative(center,matrix(data.pose.mDeviceToAbsoluteTracking));
     // SteamVR points down -Z. Unity reflects the tracking space across XY.
     *origin=(Vec){hand.m[0][3],hand.m[1][3],-hand.m[2][3]};
+    *up=(Vec){hand.m[0][1],hand.m[1][1],-hand.m[2][1]};
     *direction=(Vec){-hand.m[0][2],-hand.m[1][2],hand.m[2][2]};
     return 1;
+}
+
+// SteamVR requests shutdown through the scene event queue, independently
+// of game input focus. Unity owns the normal save and teardown sequence.
+API int FrameQuitRequested(void) {
+    if(!compositor || !systemVR) return 0;
+    struct VREvent_t event;
+    while(systemVR->PollNextEvent(&event,sizeof(event))) {
+        if(event.eventType==EVREventType_VREvent_Quit) {
+            LOG("SteamVR requested exit\n");
+            systemVR->AcknowledgeQuit_Exiting();
+            return 1;
+        }
+    }
+    return 0;
 }
