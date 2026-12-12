@@ -220,3 +220,20 @@ out=$(mktemp -d)
 ```
 
 The test checks the GPU path only. DRP's Unity 4 camera renders through D3D11 under Proton. By the time the bridge receives the textures, both calls to `world.Render()` have already run. To save scene work, the renderer would need to select the eye transform inside the draw and keep depth and effect history separate for each view. The game still uses two world renders per frame and shares the HUD source texture.
+
+### How much does the second world render cost?
+
+I used a temporary off-head build of 7137517 with saves, achievements and score submission disabled. I started Galactic_Parking after frame 410, set the simulation step to 1/90 second and seeded Unity with 1635. I added 2,000 points at arena update 20, moved forward at 0.8 on updates 161 through 235 and fired from update 211. I set head rotation to −16° pitch, hand position to (0.20, −0.18, 0.32) and direction to (0.11, 0.33, 1).
+
+Starting at update 400, I alternated six blocks of 150 updates. In the diagnostic blocks only, I used `Graphics.Blit(targets[0],targets[1])` in place of the second world render after discarding the target. The HUD still rendered for each eye. The world loses stereo depth in this test. I timed 120 intervals per block with `Time.realtimeSinceStartup`, from offset 29 to 149.
+
+I reversed the order on the second run. Both runs reached 109 shots and the same player positions at all six block boundaries. Each mode covered 720 measured intervals in total.
+
+| World rendering | First run, fps by block | Reverse run, fps by block | Combined ms/frame | Combined fps |
+| --- | --- | --- | ---: | ---: |
+| Both eyes | 62.01, 68.03, 69.13 | 67.56, 63.34, 60.33 | 15.41 | 64.90 |
+| Left eye copied | 69.28, 79.37, 83.41 | 83.04, 81.70, 86.75 | 12.47 | 80.18 |
+
+The copy saved 2.94 ms on average. It still took 1.36 ms more than the 11.11 ms budget at 90 Hz. Multiview would still shade the second eye and could avoid the copy, so these timings don't predict its exact cost. Both runs logged zero failed pairs through submission 1,650 and a crash after Steam shutdown.
+
+I also tried sharing Titan piece materials by name in alternating blocks. That gave 67.25 fps against 67.23 normally and could lose per-piece colours. Hiding connecting lines gave 67.76 against 66.65. In a separate real-time comparison, spacing SteamLink callbacks at least 30 ms apart gave 64.48 against 64.91 across three 120-interval windows per build. I kept the original behaviour in all three cases.
