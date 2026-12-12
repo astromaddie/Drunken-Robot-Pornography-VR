@@ -13,8 +13,10 @@ Use the Steam console command `download_depot 209060 209061`. Point DEPOT at the
 Add DRP.exe to Steam, set the starting directory to its folder and enable the VR shortcut flag. I used Proton Experimental (ARM64) with these launch options.
 
 ```
-WINEDLLOVERRIDES=winepulse.drv=d %command% -force-d3d11 -force-gfx-mt -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -adapter 0 -logFile drp-unity.log
+SteamAppId=209060 WINEDLLOVERRIDES=winepulse.drv=d %command% -force-d3d11 -force-gfx-mt -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -adapter 0 -logFile drp-unity.log
 ```
+
+For an existing VR copy I rename `steam_appid.txt` to `steam_appid.txt.before-vr-start` beside `DRP.exe` and set the options above on the VR shortcut. I leave the Steam depot alone. The file made Steam assign the first process to the store game, so the VR shortcut went back to Play while the game was still starting. Passing `SteamAppId=209060` on the command line keeps Steamworks and SteamVR on the store ID. Steam still tracks the shortcut and uses its existing Proton prefix.
 
 Unity queues the stereo submit on its graphics thread. The texture pointer query after the event synchronizes submission before the next pose update. If you restore FrameVR.dll from 35f5d60, also change the shortcut back to `-force-gfx-direct`. The older DLL calls the plugin directly and stalled on the first pair with threaded rendering.
 
@@ -83,7 +85,7 @@ I captured the world before drawing the HUD and found the dark circle there. I d
 
 Update the native bridge and both managed DLLs together. The pose call now returns the hand's up vector as well. The input test covers wrist roll, loss of tracking, draining an unrelated event and acknowledging a SteamVR quit event once.
 
-The installed build submitted 900 tracked pairs with zero failed pairs on launch. Steam registered the process under app 209060 while the shortcut launched as 3201056622. TerminateApp on the shortcut game ID didn't produce a logged OpenVR quit event or stop the process in 12 seconds. I stopped the verified DRP.exe process directly. The Steam Stop issue is still open.
+The installed build submitted 900 tracked pairs with zero failed pairs on launch. Steam registered the process under app 209060 while the shortcut launched as 3201056622. TerminateApp on the shortcut game ID didn't produce a logged OpenVR quit event or stop the process in 12 seconds. I stopped the verified DRP.exe process directly. That run used the old shortcut settings. I checked launch tracking separately below. I haven’t retested TerminateApp with the new settings.
 
 ## Image effects
 
@@ -101,7 +103,7 @@ I launched the release from Steam and saw 900 tracked pairs with zero failed sub
 
 I traced a 30.645 second pause in winepulse.drv with Proton's mmdevapi logging. During the pause PipeWire showed a corked format test stream for DRP.exe targeting the speaker EQ sink. I disabled winepulse.drv for this shortcut only. Wine now uses ALSA through the Pulse plug-in. I saw an active stereo playback stream through the spatializer. I left the Frame's default devices and EQ alone.
 
-I timed the first pair and pair 600 on the Steam shortcut. The original path took 39.56 and 54.17 seconds. With the launch option above I got 9.47 and 23.90 seconds. The bridge clock starts in the game process, a few seconds after pressing Play.
+I timed the first pair and pair 600 on the Steam shortcut. The original path took 39.56 and 54.17 seconds. With just the winepulse.drv override I got 9.47 and 23.90 seconds. The bridge clock starts in the game process, a few seconds after pressing Play.
 
 I split the 52 × 52 centre of the HUD texture out into a separate quad. The sight follows the aim ray and the rest follows the midpoint between the eyes. I hide the gun renderers during the menu pass and restore their previous state afterwards.
 
@@ -237,3 +239,9 @@ I reversed the order on the second run. Both runs reached 109 shots and the same
 The copy saved 2.94 ms on average. It still took 1.36 ms more than the 11.11 ms budget at 90 Hz. Multiview would still shade the second eye and could avoid the copy, so these timings don't predict its exact cost. Both runs logged zero failed pairs through submission 1,650 and a crash after Steam shutdown.
 
 I also tried sharing Titan piece materials by name in alternating blocks. That gave 67.25 fps against 67.23 normally and could lose per-piece colours. Hiding connecting lines gave 67.76 against 66.65. In a separate real-time comparison, spacing SteamLink callbacks at least 30 ms apart gave 64.48 against 64.91 across three 120-interval windows per build. I kept the original behaviour in all three cases.
+
+## Steam shortcut check on 2026-12-13
+
+I kept the per-game audio override. The first successful pair in drp-vr.log came at 8.903 seconds on the game clock. I measured 12.42 seconds from sending Steam the launch request to seeing that pair, including Proton startup.
+
+I launched the shortcut from Steam and sampled its local display status every 100 ms. It went from 11 (ready) through 1 (launching) to 4 (running) in under a second. It stayed at 4 through the first stereo pair and returned to 11 after I closed the game. To repeat this I compare the shortcut's process lifetime in `gameprocess_log.txt` with the new `submit 1` line in the bridge log. I check both eye results are zero and that the shortcut stays active even after the store game appears.
