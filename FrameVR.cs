@@ -42,6 +42,7 @@ public sealed class FrameVR : MonoBehaviour
     GameObject panel, dot, reticle;
     MeshFilter panelFilter;
     Mesh fullPanel, gauges;
+    Material panelMaterial;
     LineRenderer beam;
     GameObject hover, down;
     const int Click = 1|32;
@@ -534,8 +535,28 @@ public sealed class FrameVR : MonoBehaviour
         rightHistory=null;
     }
 
+    // The camera updates damageAmount even with the vignette disabled.
+    // Avoid two full-resolution blits while the overlay is transparent.
+    Vignette sleepingOverlay;
+    void UpdateDamageOverlay(Camera world)
+    {
+        var camera=JetPlayerCamera.Singleton;
+        var overlay=camera && camera.gameObject==world.gameObject?camera.damageOverlay:null;
+        if(sleepingOverlay && (sleepingOverlay!=overlay || sleepingOverlay.intensity!=0))
+        {
+            sleepingOverlay.enabled=true;
+            sleepingOverlay=null;
+        }
+        if(overlay && overlay.enabled && overlay.intensity==0)
+        {
+            overlay.enabled=false;
+            sleepingOverlay=overlay;
+        }
+    }
+
     void DrawScene(Camera world)
     {
+        UpdateDamageOverlay(world);
         if(sceneCamera!=world)
         {
             ClearHistory();
@@ -547,6 +568,7 @@ public sealed class FrameVR : MonoBehaviour
         Quaternion basis=body?Quaternion.Euler(0,heading,0):rig.rotation;
         var rect=world.rect;
         int mask=world.cullingMask;
+        bool redraw=world.clearFlags==CameraClearFlags.Color || world.clearFlags==CameraClearFlags.Skybox;
         try
         {
             world.rect=new Rect(0,0,1,1);
@@ -557,6 +579,7 @@ public sealed class FrameVR : MonoBehaviour
                 transform.position=rig.position+basis*p.position;
                 transform.rotation=basis*p.rotation;
                 view.ResetWorldToCameraMatrix();
+                if(redraw) targets[i].DiscardContents();
                 world.targetTexture=targets[i];
                 world.worldToCameraMatrix=view.worldToCameraMatrix;
                 world.projectionMatrix=projections[i];
@@ -625,6 +648,7 @@ public sealed class FrameVR : MonoBehaviour
         }
         if(firstUI)
         {
+            ui.DiscardContents();
             savedFlags=firstUI.clearFlags;
             savedColor=firstUI.backgroundColor;
             firstUI.clearFlags=CameraClearFlags.Color;
@@ -653,9 +677,14 @@ public sealed class FrameVR : MonoBehaviour
             if(!world || c.depth<world.depth) world=c;
         }
         panel.SetActive(firstUI!=null);
-        panel.renderer.sharedMaterial=playing && world?hud:(world?translucent:opaque);
         bool split=playing && world;
-        panelFilter.sharedMesh=split?gauges:fullPanel;
+        Material nextMaterial=split?hud:(world?translucent:opaque);
+        if(nextMaterial!=panelMaterial)
+        {
+            panelMaterial=nextMaterial;
+            panel.renderer.sharedMaterial=nextMaterial;
+            panelFilter.sharedMesh=split?gauges:fullPanel;
+        }
         Quaternion facing=split?eyes[0].rotation:Quaternion.identity;
         Vector3 center=split?(eyes[0].position+eyes[1].position)*.5f:Vector3.zero;
         panel.transform.rotation=facing;
@@ -663,9 +692,12 @@ public sealed class FrameVR : MonoBehaviour
         reticle.SetActive(split);
         if(split) PlaceSight(world,center);
         dot.SetActive(!playing);
-        dot.transform.position=new Vector3((uv.x-.5f)*Width,(uv.y-.5f)*Height,Depth-.012f);
-        beam.enabled=laser;
-        if(laser) { beam.SetPosition(0,hand); beam.SetPosition(1,dot.transform.position); }
+        if(!playing)
+        {
+            dot.transform.position=new Vector3((uv.x-.5f)*Width,(uv.y-.5f)*Height,Depth-.012f);
+            beam.enabled=laser;
+            if(laser) { beam.SetPosition(0,hand); beam.SetPosition(1,dot.transform.position); }
+        }
         if(world) UpdateTraces(world.transform.position);
         Transform root;
         Vector3 savedPosition;
@@ -781,7 +813,10 @@ public sealed class FrameVR : MonoBehaviour
             if(next==IntPtr.Zero || SetEye(i,next,1)==0) return;
             bound[i]=next;
         }
-        UnityRenderEvent(1);
+        // Queue SteamVR on Unity's graphics thread. Flush the event before
+        // the next WaitGetPoses can advance the shared frame or eye handles.
+        GL.IssuePluginEvent(1);
+        targets[0].GetNativeTexturePtr();
     }
 
     void OnApplicationQuit() { ClearHistory(); UnityRenderEvent(3); }

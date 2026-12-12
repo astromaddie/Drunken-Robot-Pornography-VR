@@ -13,8 +13,10 @@ Use the Steam console command `download_depot 209060 209061`. Point DEPOT at the
 Add DRP.exe to Steam, set the starting directory to its folder and enable the VR shortcut flag. I used Proton Experimental (ARM64) with these launch options.
 
 ```
-WINEDLLOVERRIDES=winepulse.drv=d %command% -force-d3d11 -force-gfx-direct -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -adapter 0 -logFile drp-unity.log
+WINEDLLOVERRIDES=winepulse.drv=d %command% -force-d3d11 -force-gfx-mt -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -adapter 0 -logFile drp-unity.log
 ```
+
+Unity queues the stereo submit on its graphics thread. The texture pointer query after the event synchronizes submission before the next pose update. If you restore FrameVR.dll from 35f5d60, also change the shortcut back to `-force-gfx-direct`. The older DLL calls the plugin directly and stalled on the first pair with threaded rendering.
 
 ## Controls
 
@@ -122,3 +124,16 @@ I grouped DRPtime samples from the preceding build by arena load and used total 
 The bright rings are part of the Titan explosion. Unity reported that the BASE pass of Custom/Distortion_VertexFade was unsupported, even though the shader reported one available pass. I captured the left eye 115 updates after the game switched to results, then rendered the same update again with 48 distortion renderers disabled. The dark sheets disappeared and the luminous rings remained. In the top 480 rows of the 1728 square image, the fraction of pixels below 45 on the 8-bit grayscale dropped from 76.16% to 0.83%.
 
 I disable only renderers named DistortionRing using that shader, including the loaded prefabs, once per arena. To repeat the check in a temporary build, use the same setup as the sight test, call ForceDeath on each TitanPieceCore 120 updates after it appears and capture the results at the same offset. The next run had 0 of 2 distortion renderers active after the first core and 0 of 49 after the second. The dark fraction in the results capture was 0.95%. Bloom, the bright shockwaves and the dark spawn sprite are still active.
+
+## Frame pacing in Galactic Parking
+
+I compared 35f5d60 with threaded submission, discarding targets before a full clear, skipping the transparent damage pass and reducing redundant panel updates. Both runs used 1728 × 1728 per eye with the original HUD cameras and bloom. I used the first Titan setup above, seed 1635, a fixed simulation step of 1/60 second, forward movement and sustained fire. I measured elapsed wall time between updates 180 and 660, excluding screenshot readbacks.
+
+| Off-head run | FPS over 480 frames | Frames above 25 ms in 360 logged frames | Mean time outside pose wait |
+| --- | ---: | ---: | ---: |
+| Direct | 43.39 | 59 | 19.94 ms |
+| Threaded | 44.81 | 25 | 15.93 ms |
+
+The last two columns use three complete 120-frame log windows between captures. Time outside pose wait includes other blocking. These single runs measure application pacing and don't establish worn performance or sustained 90 fps.
+
+At updates 155 and 665 I rendered both eyes again with the damage pass enabled and eye buffer discards bypassed. All four PNGs matched their same-update references byte for byte. At intensity zero the optimized pass slept. At 0.55 it resumed before the first eye rendered.
