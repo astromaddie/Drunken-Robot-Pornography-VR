@@ -75,13 +75,11 @@ public sealed class FrameVR : MonoBehaviour
         return obj;
     }
 
-    // Split the original 1280 x 720 HUD without another camera or texture.
-    // Only the centre sight moves with the hand. The four surrounding
-    // rectangles share edges with it when looking along the aim ray.
-    static Mesh HudMesh(bool sight)
+    // Keep the gauges but omit the 52 px square containing the flat sight.
+    static Mesh HudMesh()
     {
         const float x=26f/1280, y=26f/720;
-        Rect[] regions=sight ? new[]{new Rect(.5f-x,.5f-y,2*x,2*y)} : new[]{
+        Rect[] regions={
             new Rect(0,0,1,.5f-y), new Rect(0,.5f+y,1,.5f-y),
             new Rect(0,.5f-y,.5f-x,2*y), new Rect(.5f+x,.5f-y,.5f-x,2*y)};
         var points=new Vector3[4*regions.Length];
@@ -137,9 +135,11 @@ public sealed class FrameVR : MonoBehaviour
         panel=Quad("Menu",surface,new Vector3(Width,Height,1));
         panelFilter=panel.GetComponent<MeshFilter>();
         fullPanel=panelFilter.mesh;
-        gauges=HudMesh(false);
-        reticle=Quad("Sight",hud,panel.transform.localScale);
-        reticle.GetComponent<MeshFilter>().sharedMesh=HudMesh(true);
+        gauges=HudMesh();
+        var ring=new Material(Shader.Find("Sprites/Default"));
+        ring.mainTexture=SightTexture();
+        ring.renderQueue=3998;
+        reticle=Quad("Sight",ring,Vector3.one);
         reticle.SetActive(false);
         fullPanel.colors=new Color[]{Color.white,Color.white,Color.white,Color.white};
         panel.transform.position=Vector3.forward*Depth;
@@ -279,6 +279,79 @@ public sealed class FrameVR : MonoBehaviour
     {
         var player=JetPlayer.Singleton;
         return playing && laser && player && player.gunTip ? ShotOrigin(player.gunTip) : camera.ViewportToWorldPoint(viewport);
+    }
+
+    static Texture2D SightTexture()
+    {
+        // An outlined ring keeps the centre clear on bright and dark targets.
+        var tex=new Texture2D(64,64,TextureFormat.RGBA32,true);
+        tex.wrapMode=TextureWrapMode.Clamp;
+        tex.filterMode=FilterMode.Trilinear;
+        for(int y=0;y<64;y++)
+        for(int x=0;x<64;x++)
+        {
+            float edge=Mathf.Abs(new Vector2(x-31.5f,y-31.5f).magnitude-21);
+            Color c=Color.Lerp(Color.white,new Color(.06f,.035f,.1f),edge-3);
+            c.a=Mathf.Clamp01(8-edge);
+            tex.SetPixel(x,y,c);
+        }
+        tex.Apply(true,true);
+        return tex;
+    }
+
+    // PlayerBulletBase.HandleCollision also stops on plain scenery
+    // colliders, where it spawns sparks instead of applying damage.
+    static bool StopsShot(Collider c)
+    {
+        return c && !c.CompareTag("Player") && !c.GetComponent<PlayerBulletIgnoreHit>();
+    }
+
+    static readonly System.Reflection.FieldInfo shieldStatus=typeof(JetPlayer).GetField(
+        "shieldStatus",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+    int shotLayer=-1, shotMask;
+    float SightDistance(Ray ray,JetPlayer player)
+    {
+        const float limit=500;
+        RaycastHit hit;
+        // Phoenix uses an unfiltered ray instead of projectile collisions.
+        if(player && shieldStatus!=null && (int)shieldStatus.GetValue(player)==3)
+            return Physics.Raycast(ray,out hit,limit)?hit.distance:limit;
+        int layer=player && player.bulletPrefab?player.bulletPrefab.gameObject.layer:0;
+        if(layer!=shotLayer)
+        {
+            shotLayer=layer;
+            shotMask=0;
+            for(int i=0;i<32;i++)
+                if(!Physics.GetIgnoreLayerCollision(layer,i)) shotMask|=1<<i;
+        }
+        if(!Physics.Raycast(ray,out hit,limit,shotMask)) return limit;
+        if(StopsShot(hit.collider)) return hit.distance;
+        // Unity 4 only supplies RaycastNonAlloc for 2D. Use the array
+        // query only if something transparent to shots blocks the first hit.
+        float nearest=limit;
+        foreach(var h in Physics.RaycastAll(ray,limit,shotMask))
+            if(h.distance<nearest && StopsShot(h.collider)) nearest=h.distance;
+        return nearest;
+    }
+
+    void PlaceSight(Camera world,Vector3 center)
+    {
+        var player=JetPlayer.Singleton;
+        Vector3 origin;
+        if(!TrackedTip(out origin))
+            origin=player && player.gunTip?player.gunTip.position:world.transform.position;
+        Ray ray=new Ray(origin,aim*Vector3.forward);
+        Vector3 hit=ray.GetPoint(SightDistance(ray,player));
+        // The final stereo cameras operate in tracking space. Keep the
+        // hit's full 3D position through both asymmetric projections.
+        Vector3 local=Quaternion.Inverse(Quaternion.Euler(0,heading,0))*(hit-world.transform.position);
+        Vector3 delta=local-center;
+        float distance=delta.magnitude;
+        if(distance<.001f) { reticle.SetActive(false); return; }
+        reticle.transform.position=local;
+        reticle.transform.rotation=Quaternion.LookRotation(delta);
+        float angle=Mathf.Clamp(.10f/distance+.009f,.009f,.032f);
+        reticle.transform.localScale=Vector3.one*(angle*distance);
     }
 
     // A long, thin capsule disappears when viewed along its axis. Give
@@ -517,9 +590,27 @@ public sealed class FrameVR : MonoBehaviour
     Camera firstUI;
     CameraClearFlags savedFlags;
     Color savedColor;
+    JetPlayerMovement checkedArena;
+    void CheckExplosionRings()
+    {
+        if(!playing || !body || checkedArena==body) return;
+        checkedArena=body;
+        // On the Frame the BASE pass fails and the fallback renders the
+        // entire distortion mesh as a dark sheet. Filter the prefab and
+        // loaded instances once per arena, leaving the visible rings alone.
+        foreach(Renderer r in Resources.FindObjectsOfTypeAll(typeof(Renderer)))
+        {
+            if(r.name!="DistortionRing") continue;
+            Material m=r.sharedMaterial;
+            if(m && m.shader && m.shader.name=="Custom/Distortion_VertexFade")
+                r.enabled=false;
+        }
+    }
+
     void LateUpdate()
     {
         Poll();
+        CheckExplosionRings();
         int count=Camera.allCamerasCount;
         if(sources==null || sources.Length!=count) sources=new Camera[count];
         Camera.GetAllCameras(sources);
@@ -563,20 +654,14 @@ public sealed class FrameVR : MonoBehaviour
         }
         panel.SetActive(firstUI!=null);
         panel.renderer.sharedMaterial=playing && world?hud:(world?translucent:opaque);
-        bool split=playing && world && firstUI;
+        bool split=playing && world;
         panelFilter.sharedMesh=split?gauges:fullPanel;
-        reticle.SetActive(split);
         Quaternion facing=split?eyes[0].rotation:Quaternion.identity;
         Vector3 center=split?(eyes[0].position+eyes[1].position)*.5f:Vector3.zero;
         panel.transform.rotation=facing;
         panel.transform.position=center+facing*Vector3.forward*Depth;
-        if(split)
-        {
-            Vector3 target=hand+direction*15;
-            Quaternion sight=laser?Quaternion.LookRotation(target-center):facing;
-            reticle.transform.rotation=sight;
-            reticle.transform.position=center+sight*Vector3.forward*Depth;
-        }
+        reticle.SetActive(split);
+        if(split) PlaceSight(world,center);
         dot.SetActive(!playing);
         dot.transform.position=new Vector3((uv.x-.5f)*Width,(uv.y-.5f)*Height,Depth-.012f);
         beam.enabled=laser;
