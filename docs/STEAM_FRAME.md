@@ -137,3 +137,33 @@ I compared 35f5d60 with threaded submission, discarding targets before a full cl
 The last two columns use three complete 120-frame log windows between captures. Time outside pose wait includes other blocking. These single runs measure application pacing and don't establish worn performance or sustained 90 fps.
 
 At updates 155 and 665 I rendered both eyes again with the damage pass enabled and eye buffer discards bypassed. All four PNGs matched their same-update references byte for byte. At intensity zero the optimized pass slept. At 0.55 it resumed before the first eye rendered.
+
+## SteamVR pacing on Frame
+
+SteamVR identifies DRP as `steam.app.209060` even when launched through the VR shortcut. I tested the 56d4135 build off-head in Galactic Parking with both eyes at 1728 × 1728, bloom and antialiasing enabled. I used a temporary build with saves, achievements and score uploads disabled. At a simulation step of 1/60 second I triggered the Titan at update 20, moved forward through updates 161–235 and held fire from update 211. I measured wall time for the last 200 intervals of each 320-update block starting at update 240.
+
+| Display and pacing | First block (fps) | Second block (fps) |
+| --- | ---: | ---: |
+| 90 Hz automatic | 44.88 | 45.00 |
+| 120 Hz automatic | 39.99 | 40.00 |
+| 120 Hz, one throttled frame, one extra predicted frame | 58.80 | 59.95 |
+| 120 Hz, one throttled frame, two extra predicted frames | 58.47 | 58.85 |
+
+I sampled OpenVR GetFrameTiming from a background client. Bits 8–11 of m_nReprojectionFlags showed one throttled refresh at 90 Hz and two at 120 Hz in steady combat on automatic. With one throttled and one extra predicted frame at 120 Hz, 473 of 569 samples presented twice, 44 once, 51 three times and one nine times. All were presented. A second extra prediction left 17 of 553 sampled frames undisplayed.
+
+I also ran diagnostic passes at a 1/120 simulation step. In a stationary fight, skipping pose waits and submissions gave 72.3 fps with the stereo draw and 166.7 fps without it. With SteamVR active at 90 Hz and zero throttled frames, a moving run gave 69.8 fps at full quality, 64.8 without bloom and antialiasing, 66.4 at 864 square with both effects restored and 62.1 back at full quality. These were successive parts of a changing fight. The busiest thread used about 70% of a core. The results point to substantial per-eye scene work and synchronization costs. They don't isolate GPU execution time or show a reliable path to 90 fps through resolution cuts.
+
+Across five complete 120-frame windows ending at frames 784 through 1264, mean pose wait fell from 7.83 to 1.45 ms and frames over 25 ms fell from 39 to 2 with the 60 fps target versus automatic 90 Hz. The stereo world calls averaged 4.29 and 4.18 ms respectively on the Unity thread. Most of the gain came from shorter waits.
+
+With the normal simulation clock at 120 Hz, zero throttled frames gave 60.77 fps with 10 of 544 sampled frames never presented. One throttled frame gave 58.85 fps and every sampled frame appeared, 482 of 561 for exactly two refreshes. I sampled seven frames back at 120 Hz, excluding the first second of the two combat blocks and ending at the last poll in the second block. These are short off-head samples. The fixed target caps lighter scenes too.
+
+I set the following on the Frame while DRP was closed. This leaves the game binaries and other titles alone.
+
+```sh
+vr=/opt/steamvr/bin/linuxarm64/vrcmd
+"$vr" --set-settings-float steam.app.209060.preferredRefreshRate 120
+"$vr" --set-settings-int steam.app.209060.additionalFramesToPredict 1
+"$vr" --set-settings-int steam.app.209060.framesToThrottle 1
+```
+
+To return to the previous profile, restore 90 Hz and automatic throttling in DRP's SteamVR settings. The original section had only `preferredRefreshRate` set. Setting the throttle count to zero manually still overrides automatic pacing.
