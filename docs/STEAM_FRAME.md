@@ -197,3 +197,26 @@ For the early Titan runs I gave 2,000 points at update 20 and fired from update 
 In Finnegan Stadium I counted 106 shots. I sampled OpenVR GetFrameTiming seven frames back, discarded the first 35 records per block to allow for the log polling delay and checked the number of presents. All 211 samples in the first block and all 204 in the third presented once. Of 207 samples in the middle block, one presented twice and one five times. The samples overlap the timing windows but don't have exactly the same boundaries.
 
 Some scripted Application.Quit runs on both builds logged a crash after Steam shutdown. Clearing the active render texture removed a release warning. The Finnegan run exited cleanly, but I haven't established a fix for that intermittent shutdown fault.
+
+## Single-pass stereo experiment
+
+I ran an offscreen Vulkan 1.3 test on the Frame's Adreno 750. I used the recorded eye offsets and frusta with the bridge's projection code. One draw with a view mask of 3 renders triangles at 1 m and 8 m into two 1728 × 1728 layers. Two separate draws provide the reference images. Both layers matched byte for byte. The near triangle shifted by +18.316 pixels on the left and −18.310 on the right relative to the far triangle.
+
+To repeat this from the checkout on the Frame, with glslc and the Vulkan headers installed, use a temporary build directory.
+
+```sh
+root=$PWD
+src=$root/tests/multiview
+out=$(mktemp -d)
+(
+    set -e
+    cd "$out"
+    trap 'rm -f v.spv f.spv probe && rmdir "$out"' EXIT
+    glslc "$src/probe.vert" -o v.spv
+    glslc "$src/probe.frag" -o f.spv
+    cc -Wall -Werror -I"$root" "$src/probe.c" -o probe -lvulkan -lm
+    ./probe
+)
+```
+
+The test checks the GPU path only. DRP's Unity 4 camera renders through D3D11 under Proton. By the time the bridge receives the textures, both calls to `world.Render()` have already run. To save scene work, the renderer would need to select the eye transform inside the draw and keep depth and effect history separate for each view. The game still uses two world renders per frame and shares the HUD source texture.
