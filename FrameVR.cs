@@ -39,7 +39,9 @@ public sealed class FrameVR : MonoBehaviour
     RenderTexture ui;
     Material translucent, opaque, hud;
     Camera view;
-    GameObject panel, dot;
+    GameObject panel, dot, reticle;
+    MeshFilter panelFilter;
+    Mesh fullPanel, gauges;
     LineRenderer beam;
     GameObject hover, down;
     const int Click = 1|32;
@@ -73,6 +75,41 @@ public sealed class FrameVR : MonoBehaviour
         return obj;
     }
 
+    // Split the original 1280 x 720 HUD without another camera or texture.
+    // Only the centre sight moves with the hand. The four surrounding
+    // rectangles share edges with it when looking along the aim ray.
+    static Mesh HudMesh(bool sight)
+    {
+        const float x=26f/1280, y=26f/720;
+        Rect[] regions=sight ? new[]{new Rect(.5f-x,.5f-y,2*x,2*y)} : new[]{
+            new Rect(0,0,1,.5f-y), new Rect(0,.5f+y,1,.5f-y),
+            new Rect(0,.5f-y,.5f-x,2*y), new Rect(.5f+x,.5f-y,.5f-x,2*y)};
+        var points=new Vector3[4*regions.Length];
+        var uv=new Vector2[points.Length];
+        var colors=new Color[points.Length];
+        var indices=new int[6*regions.Length];
+        for(int i=0;i<regions.Length;i++)
+        {
+            Rect r=regions[i];
+            int j=4*i;
+            uv[j]=new Vector2(r.xMin,r.yMin);
+            uv[j+1]=new Vector2(r.xMin,r.yMax);
+            uv[j+2]=new Vector2(r.xMax,r.yMax);
+            uv[j+3]=new Vector2(r.xMax,r.yMin);
+            for(int k=j;k<j+4;k++)
+            {
+                points[k]=new Vector3(uv[k].x-.5f,uv[k].y-.5f,0);
+                colors[k]=Color.white;
+            }
+            int n=6*i;
+            indices[n]=indices[n+3]=j;
+            indices[n+1]=j+1;
+            indices[n+2]=indices[n+4]=j+2;
+            indices[n+5]=j+3;
+        }
+        return new Mesh {vertices=points,uv=uv,colors=colors,triangles=indices};
+    }
+
     IEnumerator Start()
     {
         QualitySettings.SetQualityLevel(0);
@@ -98,8 +135,13 @@ public sealed class FrameVR : MonoBehaviour
         opaque.mainTexture=ui;
         surface.mainTexture=ui;
         panel=Quad("Menu",surface,new Vector3(Width,Height,1));
-        var panelMesh=panel.GetComponent<MeshFilter>().mesh;
-        panelMesh.colors=new Color[]{Color.white,Color.white,Color.white,Color.white};
+        panelFilter=panel.GetComponent<MeshFilter>();
+        fullPanel=panelFilter.mesh;
+        gauges=HudMesh(false);
+        reticle=Quad("Sight",hud,panel.transform.localScale);
+        reticle.GetComponent<MeshFilter>().sharedMesh=HudMesh(true);
+        reticle.SetActive(false);
+        fullPanel.colors=new Color[]{Color.white,Color.white,Color.white,Color.white};
         panel.transform.position=Vector3.forward*Depth;
         var ink=new Material(Shader.Find("Sprites/Default"));
         ink.color=new Color(.05f,.95f,1);
@@ -126,6 +168,7 @@ public sealed class FrameVR : MonoBehaviour
         if(!instance || frame==Time.frameCount) return;
         frame=Time.frameCount;
         if(FrameQuitRequested()!=0) { Application.Quit(); return; }
+        float beforePose=Time.realtimeSinceStartup;
         for(int i=0;i<2;i++)
         {
             Pose p;
@@ -137,6 +180,7 @@ public sealed class FrameVR : MonoBehaviour
             eyes[i]=p;
             projections[i]=projection.transpose;
         }
+        instance.poseWait=Time.realtimeSinceStartup-beforePose;
         var player=JetPlayerMovement.Singleton;
         playing=player && PlayerCamera.Singleton && PlayerCamera.Singleton.inputEnabled && Time.timeScale>0;
         if(player && player!=body) { body=player; heading=body.curRot; }
@@ -519,16 +563,20 @@ public sealed class FrameVR : MonoBehaviour
         }
         panel.SetActive(firstUI!=null);
         panel.renderer.sharedMaterial=playing && world?hud:(world?translucent:opaque);
-        Quaternion panelRotation=Quaternion.identity;
-        if(playing)
+        bool split=playing && world && firstUI;
+        panelFilter.sharedMesh=split?gauges:fullPanel;
+        reticle.SetActive(split);
+        Quaternion facing=split?eyes[0].rotation:Quaternion.identity;
+        Vector3 center=split?(eyes[0].position+eyes[1].position)*.5f:Vector3.zero;
+        panel.transform.rotation=facing;
+        panel.transform.position=center+facing*Vector3.forward*Depth;
+        if(split)
         {
-            // Converge the reticle near a typical target without rolling
-            // the whole HUD when the player twists their wrist.
-            Vector3 ray=Quaternion.Inverse(Quaternion.Euler(0,heading,0))*(aim*Vector3.forward);
-            panelRotation=laser?Quaternion.LookRotation(ray*15+hand):eyes[0].rotation;
+            Vector3 target=hand+direction*15;
+            Quaternion sight=laser?Quaternion.LookRotation(target-center):facing;
+            reticle.transform.rotation=sight;
+            reticle.transform.position=center+sight*Vector3.forward*Depth;
         }
-        panel.transform.rotation=panelRotation;
-        panel.transform.position=panelRotation*Vector3.forward*Depth;
         dot.SetActive(!playing);
         dot.transform.position=new Vector3((uv.x-.5f)*Width,(uv.y-.5f)*Height,Depth-.012f);
         beam.enabled=laser;
@@ -538,21 +586,54 @@ public sealed class FrameVR : MonoBehaviour
         Vector3 savedPosition;
         Quaternion savedRotation;
         bool held=PlaceGun(out root,out savedPosition,out savedRotation);
-        try { DrawEyes(world); }
+        // When the game returns control to the menu it also reattaches
+        // the animated gun to its camera. Hide it only for the stereo pass.
+        var gun=JetPlayerGunMovement.Singleton;
+        try
+        {
+            if(!playing && gun) HideGun(gun);
+            DrawEyes(world);
+        }
         finally
         {
+            for(int i=0;i<hiddenCount;i++)
+                if(hidden[i]) hidden[i].enabled=true;
+            hiddenCount=0;
             if(held && root)
             {
                 root.localPosition=savedPosition;
                 root.localRotation=savedRotation;
             }
         }
+        float overlayEnd=Time.realtimeSinceStartup;
         Submit();
+        RecordTiming(overlayEnd,held);
+    }
+
+    JetPlayerGunMovement cachedGun;
+    Renderer[] gunParts, hidden;
+    int hiddenCount;
+    void HideGun(JetPlayerGunMovement gun)
+    {
+        if(cachedGun!=gun)
+        {
+            cachedGun=gun;
+            gunParts=gun.GetComponentsInChildren<Renderer>(true);
+            hidden=new Renderer[gunParts.Length];
+        }
+        foreach(var part in gunParts)
+        {
+            if(!part || !part.enabled) continue;
+            hidden[hiddenCount++]=part;
+            part.enabled=false;
+        }
     }
 
     void DrawEyes(Camera world)
     {
+        drawStart=Time.realtimeSinceStartup;
         if(world) DrawScene(world);
+        drawEnd=Time.realtimeSinceStartup;
         if(world && !firstUI) return;
         for(int i=0;i<2;i++)
         {
@@ -567,6 +648,41 @@ public sealed class FrameVR : MonoBehaviour
             view.projectionMatrix=projections[i];
             view.Render();
         }
+    }
+
+    // Wall time on the Unity thread. A graphics driver stall may land
+    // in any of these calls, so these aren't GPU timestamps.
+    float previous, poseWait, drawStart, drawEnd, total, wait, scene, overlay, submit, worst;
+    int samples, late, slow, trackedGun;
+    bool wasPlaying;
+    void RecordTiming(float overlayEnd,bool held)
+    {
+        float now=Time.realtimeSinceStartup;
+        if(previous==0) { previous=now; return; }
+        float dt=now-previous;
+        previous=now;
+        if(samples>0 && wasPlaying!=playing) ReportTiming();
+        wasPlaying=playing;
+        total+=dt;
+        wait+=poseWait;
+        scene+=drawEnd-drawStart;
+        overlay+=overlayEnd-drawEnd;
+        submit+=now-overlayEnd;
+        worst=Mathf.Max(worst,dt);
+        if(dt>1f/72) late++;
+        if(dt>1f/40) slow++;
+        if(held) trackedGun++;
+        if(++samples==120) ReportTiming();
+    }
+
+    void ReportTiming()
+    {
+        float ms=1000f/samples;
+        Debug.Log(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+            "DRPtime frame={0} arena={1} n={2} ms={3:F2} max={4:F2} over13.9={5} over25={6} pose={7:F2} world={8:F2} hud={9:F2} submit={10:F2} held={11}",
+            frame,wasPlaying,samples,total*ms,worst*1000,late,slow,wait*ms,scene*ms,overlay*ms,submit*ms,trackedGun));
+        samples=late=slow=trackedGun=0;
+        total=wait=scene=overlay=submit=worst=0;
     }
 
     void Submit()

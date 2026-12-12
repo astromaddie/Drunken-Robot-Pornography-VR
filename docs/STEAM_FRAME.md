@@ -13,7 +13,7 @@ Use the Steam console command `download_depot 209060 209061`. Point DEPOT at the
 Add DRP.exe to Steam, set the starting directory to its folder and enable the VR shortcut flag. I used Proton Experimental (ARM64) with these launch options.
 
 ```
--force-d3d11 -force-gfx-direct -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -adapter 0 -logFile drp-unity.log
+WINEDLLOVERRIDES=winepulse.drv=d %command% -force-d3d11 -force-gfx-direct -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -adapter 0 -logFile drp-unity.log
 ```
 
 ## Controls
@@ -94,3 +94,15 @@ I loaded Bangalore at its starting position with a fixed view and captured both 
 After the captures I alternated the copied camera and original camera every 130 updates, keeping the separate HUD pass in both. At 1728 × 1728 per eye the two 129-interval samples took 1.634 and 1.441 seconds without effects and 1.436 and 1.438 seconds with effects. That's about 90 fps with effects in the starting view. These short samples don't measure combat performance.
 
 I launched the release from Steam and saw 900 tracked pairs with zero failed submissions. The title screen ran at about 45 fps from pair 600 to 900 (6.662 seconds).
+
+## Startup and frame timing
+
+I traced a 30.645 second pause in winepulse.drv with Proton's mmdevapi logging. During the pause PipeWire showed a corked format test stream for DRP.exe targeting the speaker EQ sink. I disabled winepulse.drv for this shortcut only. Wine now uses ALSA through the Pulse plug-in. I saw an active stereo playback stream through the spatializer. I left the Frame's default devices and EQ alone.
+
+I timed the first pair and pair 600 on the Steam shortcut. The original path took 39.56 and 54.17 seconds. With the launch option above I got 9.47 and 23.90 seconds. The bridge clock starts in the game process, a few seconds after pressing Play.
+
+I split the 52 × 52 centre of the HUD texture out into a separate quad. The sight follows the aim ray and the rest follows the midpoint between the eyes. I hide the gun renderers during the menu pass and restore their previous state afterwards.
+
+I checked this in Bangalore using a temporary build with saves, scores and achievements disabled. I fixed the view facing forward, held the controller at (0.20, -0.18, 0.32) and changed the aim direction from (-0.32, 0, 1) to (0.32, 0, 1) at arena update 90. At updates 70 and 130 the sight moved about 120 pixels across a 550 pixel preview while the score and meters stayed in place. Switching to menu control for updates 180 through 199 hid 12 renderers. I saw no gun at update 188 and it was back at 220.
+
+Look for DRPtime in drp-unity.log. Each line covers up to 120 frames, split at gameplay transitions. Times are milliseconds on the Unity thread. The mean and maximum include the game update. Pose wait, world rendering, HUD composition and submission are separate averages. The two counters count intervals longer than 13.9 and 25 ms. The held count tells me how many frames used the tracked controller. The log rolls over on launch.
