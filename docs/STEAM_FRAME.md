@@ -59,7 +59,7 @@ The game reports an error fetching the old tournament file (HTTP 404) in both th
 
 ## Bangalore frame time
 
-I kept the 1728 × 1728 targets and the 90 Hz Steam setting. During play I draw the HUD at the end of each world camera render. That saves two camera renders per stereo pair. Menus still use their own camera for the pointer and beam. I also reuse the camera list and copy the world camera settings once for both eyes.
+I kept the 1728 × 1728 targets and the 90 Hz Steam setting. In the earlier performance build I drew the HUD at the end of each world camera render. That saved two camera renders per stereo pair. The image effects build below draws the HUD separately again.
 
 I used a temporary Steam build with saves, scores and achievements disabled. I loaded `aaa_bangalore_wednesday` with ArenaIO.LoadJsonOfficial, ArenaIO.GetSequence and ArenaManager.ExecuteArenaNow. Standing at (0, 14, 62) gave 299 intervals in 3.323 seconds after warmup. That view missed the slowdown.
 
@@ -77,8 +77,20 @@ I used a temporary Bangalore build with the same save, achievement and score res
 
 The original HUD texture had a filled blue bar at full power and an empty bar with _BarValue at 0.02. The old eye render lost the coloured fill. Premultiplied blending keeps the meter colours, reticle and icons. I saw power drain and recharge. The health bar was visible but stayed full in the samples. I added a small outlined disc and a short fading trail that follow each player projectile with normal depth testing. I left the game in charge of collisions and damage.
 
-I captured the world before drawing the HUD and found the dark circle there. I drew each test frame again with TitanAppearVoid_New enabled. At update 90 the effect darkened the blue channel by more than 10 out of 255 in 31,556 left-eye pixels. At update 200 it affected 18,883 pixels. I suppressed that sprite and kept the spawn timing, sky change, warning and white flash.
+I captured the world before drawing the HUD and found the dark circle there. I drew each test frame again with TitanAppearVoid_New enabled. At update 90 the effect darkened the blue channel by more than 10 out of 255 in 31,556 left-eye pixels. At update 200 it affected 18,883 pixels. I initially suppressed that sprite. I restored it after confirming the game deliberately spawns it.
 
 Update the native bridge and both managed DLLs together. The pose call now returns the hand's up vector as well. The input test covers wrist roll, loss of tracking, draining an unrelated event and acknowledging a SteamVR quit event once.
 
 The installed build submitted 900 tracked pairs with zero failed pairs on launch. Steam registered the process under app 209060 while the shortcut launched as 3201056622. TerminateApp on the shortcut game ID didn't produce a logged OpenVR quit event or stop the process in 12 seconds. I stopped the verified DRP.exe process directly. The Steam Stop issue is still open.
+
+## Image effects
+
+The game intentionally draws a dark void before the Titan arrives. The first VR renderer copied camera settings into a second camera. Unity left the image effect components on the original camera. That skipped the arena bloom even before the performance changes.
+
+I now render the world twice through the original camera. I supply an eye view and projection matrix for each pass and leave the player transform and its children in place. The game controls its own image effects. I keep separate textures for the boost motion blur so a frame from the left eye can't bleed into the right. I draw the HUD and pointer after the world effects. A fresh install leaves the Titan spawn coroutine untouched. The old SpawnEffect hook is a no-op for compatibility with the previous patched assembly.
+
+I loaded Bangalore at its starting position with a fixed view and captured both camera paths in the same update at frames 90, 185 and 245. The arena camera had bloom, post-process antialiasing and vignette enabled. Lens flares were off. The towers and pickups glow in both eyes and the HUD stays sharp. At frame 90 the mean RGB channel value went from 100.87 to 166.23 on the left and 94.22 to 157.74 on the right, on a 0 to 255 scale. Those shots don't show the Titan appearing.
+
+After the captures I alternated the copied camera and original camera every 130 updates, keeping the separate HUD pass in both. At 1728 × 1728 per eye the two 129-interval samples took 1.634 and 1.441 seconds without effects and 1.436 and 1.438 seconds with effects. That's about 90 fps with effects in the starting view. These short samples don't measure combat performance.
+
+I launched the release from Steam and saw 900 tracked pairs with zero failed submissions. The title screen ran at about 45 fps from pair 600 to 900 (6.662 seconds).

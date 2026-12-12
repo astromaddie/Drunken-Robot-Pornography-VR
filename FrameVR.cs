@@ -39,9 +39,6 @@ public sealed class FrameVR : MonoBehaviour
     RenderTexture ui;
     Material translucent, opaque, hud;
     Camera view;
-    Mesh panelMesh;
-    bool drawHud;
-    Matrix4x4 hudMatrix;
     GameObject panel, dot;
     LineRenderer beam;
     GameObject hover, down;
@@ -101,7 +98,7 @@ public sealed class FrameVR : MonoBehaviour
         opaque.mainTexture=ui;
         surface.mainTexture=ui;
         panel=Quad("Menu",surface,new Vector3(Width,Height,1));
-        panelMesh=panel.GetComponent<MeshFilter>().mesh;
+        var panelMesh=panel.GetComponent<MeshFilter>().mesh;
         panelMesh.colors=new Color[]{Color.white,Color.white,Color.white,Color.white};
         panel.transform.position=Vector3.forward*Depth;
         var ink=new Material(Shader.Find("Sprites/Default"));
@@ -225,7 +222,7 @@ public sealed class FrameVR : MonoBehaviour
 
     public static void SpawnEffect(GameObject effect)
     {
-        if(instance && effect && effect.renderer) effect.renderer.enabled=false;
+        // Older patched game assemblies call this hook. Keep the original effect.
     }
 
     public static Vector3 ShotOrigin(Transform tip)
@@ -406,13 +403,70 @@ public sealed class FrameVR : MonoBehaviour
         }
     }
 
-    // Draw the arena HUD while the eye is still bound. Its transform is
-    // relative to the tracking origin, so give it the same basis as the eye.
-    void OnPostRender()
+    // Unity's Camera.CopyFrom doesn't include OnRenderImage components.
+    // Render the scene through its own camera, with a per-eye view matrix
+    // so the camera's children (including the gun) stay in world space.
+    static readonly System.Reflection.FieldInfo history=typeof(MotionBlur).GetField(
+        "accumTexture",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+    MotionBlur blur;
+    RenderTexture rightHistory;
+    Camera sceneCamera;
+    void ClearHistory()
     {
-        if(!drawHud) return;
-        GL.Clear(true,false,Color.clear);
-        if(hud.SetPass(0)) Graphics.DrawMeshNow(panelMesh,hudMatrix);
+        if(rightHistory) Destroy(rightHistory);
+        rightHistory=null;
+    }
+
+    void DrawScene(Camera world)
+    {
+        if(sceneCamera!=world)
+        {
+            ClearHistory();
+            sceneCamera=world;
+            blur=world.GetComponent<MotionBlur>();
+        }
+        if(!blur || !blur.enabled) ClearHistory();
+        Transform rig=world.transform;
+        Quaternion basis=body?Quaternion.Euler(0,heading,0):rig.rotation;
+        var rect=world.rect;
+        int mask=world.cullingMask;
+        try
+        {
+            world.rect=new Rect(0,0,1,1);
+            world.cullingMask=mask & ~(1<<Overlay);
+            for(int i=0;i<2;i++)
+            {
+                Pose p=eyes[i];
+                transform.position=rig.position+basis*p.position;
+                transform.rotation=basis*p.rotation;
+                view.ResetWorldToCameraMatrix();
+                world.targetTexture=targets[i];
+                world.worldToCameraMatrix=view.worldToCameraMatrix;
+                world.projectionMatrix=projections[i];
+                // The boost effect accumulates previous frames. Keeping one
+                // history for both eyes would mix their parallax.
+                if(i==1 && blur && blur.enabled && history!=null)
+                {
+                    var left=history.GetValue(blur);
+                    history.SetValue(blur,rightHistory);
+                    try { world.Render(); }
+                    finally
+                    {
+                        rightHistory=(RenderTexture)history.GetValue(blur);
+                        history.SetValue(blur,left);
+                    }
+                }
+                else world.Render();
+            }
+        }
+        finally
+        {
+            world.targetTexture=null;
+            world.rect=rect;
+            world.cullingMask=mask;
+            world.ResetWorldToCameraMatrix();
+            world.ResetProjectionMatrix();
+        }
     }
 
     Camera[] sources;
@@ -463,9 +517,8 @@ public sealed class FrameVR : MonoBehaviour
             c.enabled=true;
             if(!world || c.depth<world.depth) world=c;
         }
-        bool inlineHud=playing && world;
-        panel.SetActive(firstUI!=null && !inlineHud);
-        panel.renderer.sharedMaterial=world?translucent:opaque;
+        panel.SetActive(firstUI!=null);
+        panel.renderer.sharedMaterial=playing && world?hud:(world?translucent:opaque);
         Quaternion panelRotation=Quaternion.identity;
         if(playing)
         {
@@ -485,7 +538,7 @@ public sealed class FrameVR : MonoBehaviour
         Vector3 savedPosition;
         Quaternion savedRotation;
         bool held=PlaceGun(out root,out savedPosition,out savedRotation);
-        try { DrawEyes(world,inlineHud); }
+        try { DrawEyes(world); }
         finally
         {
             if(held && root)
@@ -497,35 +550,13 @@ public sealed class FrameVR : MonoBehaviour
         Submit();
     }
 
-    void DrawEyes(Camera world,bool inlineHud)
+    void DrawEyes(Camera world)
     {
+        if(world) DrawScene(world);
+        if(world && !firstUI) return;
         for(int i=0;i<2;i++)
         {
             Pose p=eyes[i];
-            if(world)
-            {
-                if(i==0 || !inlineHud) view.CopyFrom(world);
-                view.enabled=false;
-                view.targetTexture=targets[i];
-                view.cullingMask &= ~(1<<Overlay);
-                view.depthTextureMode=DepthTextureMode.None;
-                view.renderingPath=RenderingPath.Forward;
-                view.hdr=false;
-                view.rect=new Rect(0,0,1,1);
-                Quaternion basis=body?Quaternion.Euler(0,heading,0):world.transform.rotation;
-                transform.position=world.transform.position+basis*p.position;
-                transform.rotation=basis*p.rotation;
-                view.ResetWorldToCameraMatrix();
-                view.projectionMatrix=projections[i];
-                if(inlineHud && firstUI)
-                {
-                    hudMatrix=Matrix4x4.TRS(world.transform.position,basis,Vector3.one)*panel.transform.localToWorldMatrix;
-                    drawHud=true;
-                }
-                try { view.Render(); }
-                finally { drawHud=false; }
-                if(inlineHud) continue;
-            }
             view.targetTexture=targets[i];
             view.cullingMask=1<<Overlay;
             view.clearFlags=world?CameraClearFlags.Depth:CameraClearFlags.Color;
@@ -552,5 +583,5 @@ public sealed class FrameVR : MonoBehaviour
         UnityRenderEvent(1);
     }
 
-    void OnApplicationQuit() { UnityRenderEvent(3); }
+    void OnApplicationQuit() { ClearHistory(); UnityRenderEvent(3); }
 }

@@ -40,17 +40,6 @@ class Patch
 
     internal static void PatchShots(ModuleDefinition game,TypeDefinition vr)
     {
-        // Suppress only the dark spawn sprite. The original coroutine still
-        // owns the particle lifetime, warning, sky transition and white flash.
-        var spawn=game.GetType("TitanSpawner").NestedTypes.Single(t=>
-            t.Name.StartsWith("<DoSpawnCoroutine>")).Methods.Single(m=>m.Name=="MoveNext").Body;
-        var store=spawn.Instructions.Single(i=>i.OpCode==OpCodes.Stfld &&
-            ((FieldReference)i.Operand).Name.StartsWith("<voidPart>"));
-        var edit=spawn.GetILProcessor();
-        edit.InsertBefore(store,edit.Create(OpCodes.Dup));
-        edit.InsertBefore(store,edit.Create(OpCodes.Call,
-            game.ImportReference(vr.Methods.Single(m=>m.Name=="SpawnEffect"))));
-
         var update=game.GetType("JetPlayer").Methods.Single(m=>m.Name=="Update").Body;
         // Only the Phoenix ray and the ordinary projectile spawn. Leave
         // camera-relative spread, audio positions and damage rules alone.
