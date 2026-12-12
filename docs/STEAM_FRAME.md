@@ -221,7 +221,7 @@ out=$(mktemp -d)
 )
 ```
 
-The test checks the GPU path only. DRP's Unity 4 camera renders through D3D11 under Proton. By the time the bridge receives the textures, both calls to `world.Render()` have already run. To save scene work, the renderer would need to select the eye transform inside the draw and keep depth and effect history separate for each view. The game still uses two world renders per frame and shares the HUD source texture.
+The test checks the GPU path only. DRP's Unity 4 camera renders through D3D11 under Proton. By the time the bridge receives the textures, both calls to `world.Render()` have already run. To save scene work, the renderer would need to select the eye transform inside the draw and keep depth and effect history separate for each view. The original renderer uses two world renders per frame and shares the HUD source texture. The optional D3D11 path below changes the world draws.
 
 ### How much does the second world render cost?
 
@@ -245,3 +245,59 @@ I also tried sharing Titan piece materials by name in alternating blocks. That g
 I kept the per-game audio override. The first successful pair in drp-vr.log came at 8.903 seconds on the game clock. I measured 12.42 seconds from sending Steam the launch request to seeing that pair, including Proton startup.
 
 I launched the shortcut from Steam and sampled its local display status every 100 ms. It went from 11 (ready) through 1 (launching) to 4 (running) in under a second. It stayed at 4 through the first stereo pair and returned to 11 after I closed the game. To repeat this I compare the shortcut's process lifetime in `gameprocess_log.txt` with the new `submit 1` line in the bridge log. I check both eye results are zero and that the shortcut stays active even after the store game appears.
+
+## Instanced stereo in DRP
+
+I got a single geometry pass running in the Windows player on the Frame. The existing SteamVR shortcut and the 1728 × 1728 eye targets stay the same. The original two-camera path handles menus and is the fallback in play.
+
+### Build and roll back
+
+Build the ordinary VR copy first. I used 32-bit MinGW-w64 GCC and Mono to build the optional renderer against its Managed folder. Run this from the repo root with DRP closed and an empty output directory outside the game.
+
+```sh
+game="$HOME/Games/DRPVR"
+out=$(mktemp -d)
+./stereo/build.sh "$game/DRP_Data/Managed" "$out"
+```
+
+The three files go together. Keep a copy of the original FrameVR.dll outside the game before replacing it. Check that neither new DLL path is already occupied. I used these paths in the separate VR copy only.
+
+| Build output | Path relative to DRPVR |
+| --- | --- |
+| d3d11.dll | d3d11.dll |
+| DRPStereo.dll | DRP_Data/Plugins/DRPStereo.dll |
+| FrameVR.dll | DRP_Data/Managed/FrameVR.dll |
+
+To roll back, close DRP, restore the saved FrameVR.dll and remove the other two files from the table. Leave the system Direct3D libraries alone. The installation needs no new launch options. The game DLLs stay local.
+
+### What runs once
+
+The player creates several built-in shaders before any managed code runs. I forward device creation to Proton's system d3d11.dll and register the graphics plugin there. The plugin records the vertex bytecode on the shader objects. The controller and SteamVR bridge still run independently of this plugin.
+
+During arena play I use a separate camera for the combined frustum. Unity culls once and records the geometry into a 3456 × 1728 texture. Between two render-thread events I turn Draw and DrawIndexed into two-instance draws. Each shader variant takes the original homogeneous position, uses SV_InstanceID to apply the projection and eye offset, and clips triangles at the inner edge with SV_ClipDistance. The deferred shaders also need the new position in the temporary used to compute their light buffer coordinates. Without it I saw the edges of the arena projected over other objects.
+
+Unity's full-screen lighting pass already samples the combined view. It stays a single quad. I split the final colour buffer at the original resolve and run the game's enabled image filters on each half in component order. Each eye has its own motion blur history. The HUD and depth-based sight still run after those filters.
+
+I check the draw result on the render thread before handing the pair to DRPBridge. If a vertex shader couldn't be converted, I withhold the pair and return to the original camera path on the next update. The log for this path is stereo.log beside DRP.exe. I check for nonzero draw counts and zero misses, then compare submitted pairs in drp-vr.log.
+
+### Checks
+
+I run the shader fixture with sanitizers on the Mac. It exercises the signature changes, clip plane, projected UVs and rejection of malformed or already converted inputs.
+
+```sh
+clang -std=c11 -O1 -Wall -Werror -fsanitize=address,undefined stereo/test_instanced.c -o "$out/test_instanced"
+"$out/test_instanced"
+```
+
+I used the Galactic Parking setup above, capturing the two world images after filters and before the HUD at updates 180 and 450. I drew the same scene again with the original cameras in the same update. I compared full-size RGB bytes. Before excluding full-screen passes, mean absolute error at update 180 was 76.52 and 77.40 on a 0 to 255 scale. After correcting both the full-screen passes and the lighting coordinates, I measured 2.51 and 2.02 at 180, then 1.86 and 1.46 at 450. The largest correlation peak in each horizontal and vertical brightness profile was at zero shift. The images still differ in some details.
+
+I timed two runs with no readbacks. I alternated the original path and instanced path every 150 updates from update 400, timing offsets 29 through 149 as above. I reversed the order for the second run. Each path covered 720 timed intervals. Both ran in the same process with the plugin loaded. These are off-head application rates at a fixed simulation step.
+
+| Path | First run, fps by block | Reverse run, fps by block | Combined fps | Mean ms/frame |
+| --- | --- | --- | ---: | ---: |
+| Separate cameras | 65.44, 67.63, 65.55 | 64.20, 62.15, 64.01 | 64.78 | 15.44 |
+| Instanced | 73.10, 71.14, 69.60 | 71.55, 73.22, 74.55 | 72.16 | 13.86 |
+
+Both runs logged 1,650 submissions with zero failed pairs. The instanced path saved 1.58 ms on average in this test. That leaves about 2.75 ms to find for sustained 90 fps.
+
+I repeated the image checks on `aaa_bangalore_wednesday` with simulated movement. With t in arena updates I set pitch to −10 + 8 sin(0.01t), yaw to 22 cos(0.02t), roll to 10 sin(0.02t) in degrees, and lateral movement to 0.1 sin(0.03t) metres. I rotated both eye offsets with the head. Mean absolute errors were 0.16 and 0.77 at update 180, then 1.87 and 3.30 at 450 near the wall. All four profile comparisons peaked at zero shift. In another run I injected a missed draw at pair 200. The plugin logged one withheld pair, Unity logged the camera fallback and SteamVR reached 750 submissions at frame 751 with no failed pairs.

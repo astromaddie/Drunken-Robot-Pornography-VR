@@ -3,7 +3,7 @@ using UnityEngine;
 using System.Runtime.InteropServices;
 using System.Collections;
 
-public sealed class FrameVR : MonoBehaviour
+public sealed partial class FrameVR : MonoBehaviour
 {
     const string Lib = "DRPBridge";
     const CallingConvention C = CallingConvention.Cdecl;
@@ -50,6 +50,9 @@ public sealed class FrameVR : MonoBehaviour
     public static void Boot()
     {
         if (instance) return;
+#if DRP_SINGLE_PASS
+        StereoStatus();
+#endif
         StartVR();
         if (Ready()==0) return;
         var root = new GameObject("DRP VR");
@@ -601,6 +604,9 @@ public sealed class FrameVR : MonoBehaviour
         {
             world.rect=new Rect(0,0,1,1);
             world.cullingMask=mask & ~(1<<Overlay);
+#if DRP_SINGLE_PASS
+            if(DrawStereo(world,basis)) return;
+#endif
             for(int i=0;i<2;i++)
             {
                 Pose p=eyes[i];
@@ -851,7 +857,13 @@ public sealed class FrameVR : MonoBehaviour
 
     void Submit()
     {
+#if DRP_SINGLE_PASS
+        // Route packed frames through a render-thread validity check. Ordinary
+        // renders and menus continue to submit directly to the bridge.
+        GL.IssuePluginEvent(packedFrame==frame ? 2403 : 1);
+#else
         GL.IssuePluginEvent(1);
+#endif
         submitted=true;
         if(!playing) FinishSubmit();
     }
