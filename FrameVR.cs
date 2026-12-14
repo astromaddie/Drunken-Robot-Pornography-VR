@@ -507,7 +507,11 @@ public sealed partial class FrameVR : MonoBehaviour
     public static bool GetKeyDown(KeyCode key)
     {
         Poll();
-        return Input.GetKeyDown(key) || (key==KeyCode.Escape && (mask & ~prior & (2|128|256))!=0);
+        int pressed=mask & ~prior;
+        return Input.GetKeyDown(key) ||
+            (key==KeyCode.Joystick1Button7 && (pressed&128)!=0) ||
+            (key==KeyCode.Joystick1Button6 && playing && (pressed&256)!=0) ||
+            (key==KeyCode.Escape && !playing && (pressed&(2|256))!=0);
     }
     public static bool GetMouseButtonDown(int i) { Poll(); return Input.GetMouseButtonDown(i) || (i==0 && (mask&Click)!=0 && (prior&Click)==0); }
     public static bool GetMouseButtonUp(int i) { Poll(); return Input.GetMouseButtonUp(i) || (i==0 && (mask&Click)==0 && (prior&Click)!=0); }

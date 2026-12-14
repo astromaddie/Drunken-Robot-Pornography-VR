@@ -12,10 +12,9 @@ controls = [
     ("aux", "right", "y", "Gargle"),
     ("jump", "left", "trigger", "Jump"),
     ("fire", "right", "trigger", "Fire / Select"),
-    ("center", "left", "bumper", "Recenter"),
     ("start", "right", "menu", "Pause"),
-    ("back", "left", "view", "Back"),
-    ("play", "right", "bumper", "Jump"),
+    ("back", "left", "view", "Back / Hold to Recenter"),
+    ("play", "right", "bumper", "Jump (Bumper)"),
 ]
 
 
@@ -38,12 +37,18 @@ def write(folder):
     labels[aim] = "Aim"
     actions.append(dict(name=aim, type="pose", requirement="optional"))
     poses = [dict(output=aim, path="/user/hand/right/pose/openxr_aim")]
+    haptics = []
+    for hand in ("left", "right"):
+        path = group + "/out/" + hand
+        labels[path] = f"Recenter Buzz ({hand.title()})"
+        actions.append(dict(name=path, type="vibration", requirement="optional"))
+        haptics.append(dict(output=path, path=f"/user/hand/{hand}/output/haptic"))
     filename = "drp_frame.json"
     default = dict(controller_type="frame_controller", binding_url=filename)
     manifest = dict(action_sets=[dict(name=group, usage="leftright")],
                     actions=actions, default_bindings=[default], localization=[labels])
     binding = dict(controller_type="frame_controller", name="Drunken Robot Pornography VR",
-                   bindings={group: dict(sources=sources, poses=poses)})
+                   bindings={group: dict(sources=sources, poses=poses, haptics=haptics)})
     for path, data in [("drp_actions.json", manifest), (filename, binding)]:
         (folder / path).write_text(json.dumps(data, indent=2) + "\n")
 

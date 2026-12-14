@@ -47,8 +47,11 @@ Start the shortcut from the VR library. The audio override avoids a long startup
 | Right stick | Cursor | Turn 30° |
 | A | Select | Jump |
 | Left trigger or right bumper | | Jump and jetpack |
-| B, View or Menu | Back | Pause |
-| Left bumper | Recenter | Recenter |
+| Right Menu | Resume from pause | Pause |
+| Left View, tap | Back on release | Select in attract mode only |
+| Left View, hold for 1 s | Recenter | Recenter |
+| B | Back | |
+| Left bumper | Unassigned | Unassigned |
 | X | | Use a powerup |
 | Y | | Gargle |
 

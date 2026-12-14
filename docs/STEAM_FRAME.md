@@ -30,12 +30,29 @@ Unity queues the stereo submit on its graphics thread. The texture pointer query
 | Right stick | Cursor | Turn 30° |
 | A | Select | Jump |
 | Left trigger or right bumper | | Jump and jetpack |
-| B, View or Menu | Back | Pause |
-| Left bumper | Recenter | Recenter |
+| Right Menu | Resume from pause | Pause |
+| Left View, tap | Back on release | Select in attract mode only |
+| Left View, hold for 1 s | Recenter | Recenter |
+| B | Back | |
+| Left bumper | Unassigned | Unassigned |
 | X | | Use a powerup |
 | Y | | Gargle |
 
+I mapped Menu to the game's Start button. DRP checks that button in the arena and on the pause screen. B and a tap on View go back in menus. In the arena I pass a tap on View to the game's Select button. DRP only checks it in attract mode, where it toggles vertical look inversion.
+
+I wait for View to come up before sending a tap. At one second I recenter once and buzz both hands at 0.6 strength for 80 ms. Releasing View after that does nothing. If SteamVR loses input focus, I drop the pending press and wait for a release.
+
+To update an existing copy, I replace `drp_actions.json` and `drp_frame.json` together with `DRP_Data/Plugins/DRPBridge.dll` and `DRP_Data/Managed/FrameVR.dll`. For instanced stereo I use the FrameVR.dll from the [stereo build](#build-and-roll-back). I check the binding table in `drp-vr.log` after 300 polls.
+
 I use the right controller's aim pose for the gun, including wrist roll. The tip sits 32 cm forward of the controller origin. Both standard shots and the Phoenix ray start there. The reticle approximates convergence at 15 m, so there's parallax up close. When SteamVR loses the pose I fall back to the game's gun placement and head aim. The stick takes over the pointer until you move the controller about 6° or 8 cm.
+
+### Control Check on 2026-12-14
+
+I launched the Steam shortcut and used the binding table from poll 300 to simulate button presses in a temporary build. I disabled saves and score uploads. I also turned off achievements. In Galactic Parking, B and a tap on View left the arena running. I paused with Menu and closed the pause screen with B.
+
+I paused again and pressed the left bumper. It didn't recenter. I held View for 1,254 ms. The bridge applied the new center after 1,021 ms and SteamVR accepted both buzz requests. The pause screen stayed open through release. A separate tap on View closed it.
+
+I removed the test code and captured pair 901 on the title screen with the instanced build. Both eyes were 1728 × 1728. The log showed 1,050 tracked pairs with no failed submissions.
 
 ## Rendering
 
@@ -51,6 +68,7 @@ clang -Wall -Werror test_pose.c -lm -o "$OUT/test_pose"
 "$OUT/test_pose"
 clang -O2 -I"$OUT" test_input.c -o "$OUT/test_input"
 "$OUT/test_input"
+python3 -B test_bindings.py
 ```
 
 I launched through Steam with steam.app.209060.preferredRefreshRate set to 90. Each eye is 1728 × 1728. To capture both views, create an empty file named capture.once next to DRP.exe before launching. The bridge consumes it at startup and writes left.ppm and right.ppm on pair 901. Check drp-vr.log for submission errors and drp-unity.log for the scene names.

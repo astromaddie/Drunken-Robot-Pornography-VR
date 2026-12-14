@@ -1,12 +1,17 @@
 // The first two actions are vectors. Button bits match FrameVR.cs.
-#define ACTION(name) "/actions/game/in/" #name
-static char *const paths[] = {
-    ACTION(move), ACTION(cursor), ACTION(select), ACTION(cancel), ACTION(extra),
-    ACTION(aux), ACTION(jump), ACTION(fire), ACTION(center),
-    ACTION(start), ACTION(back), ACTION(play)
+enum { RecenterBit=64, ViewBit=256 };
+#define ACTION(name,mask) { "/actions/game/in/" #name, mask }
+static const struct { char *path; unsigned mask; } controls[] = {
+    ACTION(move,0), ACTION(cursor,0), ACTION(select,1), ACTION(cancel,2),
+    ACTION(extra,4), ACTION(aux,8), ACTION(jump,16), ACTION(fire,32),
+    ACTION(start,128), ACTION(back,ViewBit), ACTION(play,16)
 };
 #undef ACTION
-enum { Actions = sizeof(paths)/sizeof(paths[0]) };
+enum { Actions = sizeof(controls)/sizeof(controls[0]) };
+static char *const buzzPaths[]={"/actions/game/out/left","/actions/game/out/right"};
+static VRActionHandle_t buzz[2];
+static int viewPending;
+static unsigned viewStart;
 static struct VR_IVRInput_FnTable *input;
 static VRActiveActionSet_t gameSet;
 static VRActionHandle_t handles[Actions];
@@ -21,6 +26,7 @@ static void initControls(void) {
     input=VR_GetGenericInterface("FnTable:IVRInput_010",&err);
     aim=canAim=usingStick=stickOverride=0;
     armed=polls=lastActive=seen=0;
+    viewPending=0;
     if(!input || !_fullpath(manifest,"drp_actions.json",sizeof(manifest))) {
         LOG("Frame input unavailable %d\n",err);
         input=0;
@@ -29,10 +35,41 @@ static void initControls(void) {
     int rc=input->SetActionManifestPath(manifest);
     if(!rc) rc=input->GetActionSetHandle("/actions/game",&gameSet.ulActionSet);
     for(unsigned i=0;i<Actions && !rc;i++)
-        rc=input->GetActionHandle(paths[i],&handles[i]);
+        rc=input->GetActionHandle(controls[i].path,&handles[i]);
     LOG("Frame actions %s result %d\n",manifest,rc);
     if(rc) input=0;
-    else if(input->GetActionHandle("/actions/game/in/aim",&aim)) aim=0;
+    else {
+        if(input->GetActionHandle("/actions/game/in/aim",&aim)) aim=0;
+        for(int i=0;i<2;i++)
+            if(input->GetActionHandle(buzzPaths[i],&buzz[i])) buzz[i]=0;
+    }
+}
+
+static unsigned readView(int down,unsigned now) {
+    if(!viewPending) {
+        if(down) { viewPending=1; viewStart=now; }
+        return 0;
+    }
+    // MSVCRT clock() counts elapsed milliseconds, including while paused.
+    if(now-viewStart>=1000) {
+        viewPending=0;
+        for(int i=0;i<2;i++) if(buzz[i]) {
+            int rc=input->TriggerHapticVibrationAction(buzz[i],0,.080f,150,.6f,0);
+            LOG("Recenter buzz %s result %d\n",buzzPaths[i],rc);
+        }
+        return RecenterBit;
+    }
+    if(down) return 0;
+    viewPending=0;
+    return ViewBit;
+}
+
+static void logBinding(const char *path,VRActionHandle_t handle) {
+    InputBindingInfo_t info={0};
+    uint32_t count=0;
+    int e=input->GetActionBindingInfo(handle,&info,sizeof(info),1,&count);
+    LOG("binding %s %d count %u %s %s\n",path,e,count,
+        info.rchDevicePathName,info.rchInputPathName);
 }
 
 static float axis(float v) {
@@ -44,7 +81,11 @@ static float axis(float v) {
 API int FrameRead(float *x,float *y,float *dx,float *dy,int menu) {
     canAim=usingStick=0; stickOverride=menu;
     *x=*y=*dx=*dy=0;
-    if(!compositor || !input) return 0;
+    if(!compositor || !input) {
+        armed=viewPending=0;
+        return 0;
+    }
+    int viewActive=0;
     unsigned active=0,pressed=0;
     int rc=input->UpdateActionState(&gameSet,sizeof(gameSet),1);
     int focus=systemVR->IsInputAvailable();
@@ -69,33 +110,33 @@ API int FrameRead(float *x,float *y,float *dx,float *dy,int menu) {
                 if(e || !d.bActive) continue;
                 active|=bit;
                 if(!d.bState) armed|=bit;
-                if(!d.bState || !(armed&bit)) continue;
-                pressed|=1u<<(i-2);
+                if(!(armed&bit)) continue;
+                if(controls[i].mask==ViewBit) {
+                    viewActive=1;
+                    unsigned event=readView(d.bState,(unsigned)clock());
+                    if(event==RecenterBit && d.bState) armed&=~bit;
+                    pressed|=event;
+                } else if(d.bState) pressed|=controls[i].mask;
+                if(!d.bState) continue;
             }
             if(!(seen&bit)) {
-                LOG("Frame received %s\n",paths[i]);
+                LOG("Frame received %s\n",controls[i].path);
                 seen|=bit;
             }
         }
     }
     armed&=active;
+    if(!viewActive) viewPending=0;
     if(polls==1 || polls==300 || lastActive!=active) {
         LOG("Frame poll %u update %d focus %d active %03x\n",polls,rc,focus,active);
         lastActive=active;
     }
     if(polls==300) {
-        for(unsigned i=0;i<Actions;i++) {
-            InputBindingInfo_t info={0};
-            uint32_t count=0;
-            int e=input->GetActionBindingInfo(handles[i],&info,sizeof(info),1,&count);
-            LOG("binding %s %d count %u %s %s\n",paths[i],e,count,
-                info.rchDevicePathName,info.rchInputPathName);
-        }
+        for(unsigned i=0;i<Actions;i++) logBinding(controls[i].path,handles[i]);
+        if(aim) logBinding("/actions/game/in/aim",aim);
+        for(int i=0;i<2;i++) if(buzz[i]) logBinding(buzzPaths[i],buzz[i]);
     }
-    // Right bumper duplicates jump.
-    if(pressed&512) pressed|=16;
-
-    return pressed&511;
+    return pressed;
 }
 
 // Read the hand in the same space as this frame’s HMD.
